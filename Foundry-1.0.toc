@@ -4,7 +4,7 @@
 ## Version: @project-version@
 ## Author: BawrLabs
 ## X-License: MIT
-## Category: Libraries
+## Category: Library
 ## X-Category: Library
 ## X-Curse-Project-ID: 1558554
 ## X-Wago-ID: RNLkL8Go
