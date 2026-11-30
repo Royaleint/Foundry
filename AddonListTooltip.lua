@@ -9,7 +9,7 @@ local ADDON_NAME = ...
 if ADDON_NAME ~= "Foundry-1.0" and ADDON_NAME ~= "Foundry-1.0_DevBuild" then return end
 
 local FOUNDRY_FOLDERS = { ["foundry-1.0"] = true, ["foundry-1.0_devbuild"] = true }
-local LINE_FORMAT = "AddOns that can use it: |cff66ddff%s|r"
+local LINE_FORMAT = "Your installed addons that use it are: |cff66ddff%s|r"
 
 -- nil until the first eligible hover; false when no installed addon qualifies.
 local cachedLine

@@ -8,7 +8,7 @@ local T = ...
 
 local RELEASE, DEV = "Foundry-1.0", "Foundry-1.0_DevBuild"
 local GUID = "Player-1-0000ABCD"
-local PREFIX = "AddOns that can use it: "
+local PREFIX = "Your installed addons that use it are: "
 
 local MOCKED = {
     "hooksecurefunc", "AddonTooltip", "AddonTooltip_Update", "UnitGUID",
