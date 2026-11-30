@@ -151,10 +151,10 @@ local function world(addons, options)
         return extra
     end
 
-    function w.expectLine(expected)
+    function w.expectLine(names)
         local extra = w.added()
         T.eq(#extra, 1, "added lines")
-        T.eq(extra[1].text, expected, "line text")
+        T.eq(extra[1].text, PREFIX .. "|cff66ddff" .. names .. "|r", "label followed by cyan names")
         T.eq(extra[1].wrap, true, "line wraps")
     end
     function w.expectNone(why)
@@ -176,11 +176,11 @@ test("the line is appended once per redraw and never carried to another row", fu
     local w = standard()
     w.load(RELEASE)
     w.hover(RELEASE, 25)
-    w.expectLine(PREFIX .. "Homestead")
+    w.expectLine("Homestead")
     w.hover("Other", 3)
     w.expectNone("unrelated row")
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. "Homestead")
+    w.expectLine("Homestead")
 end)
 
 test("the tooltip is resized after the line is added", function()
@@ -213,7 +213,7 @@ test("Blizzard's list loading later attaches the hook once", function()
     T.eq(#listener.calls.UnregisterEvent, 1, "listener released")
     T.Fire(listener, "ADDON_LOADED", "Blizzard_AddOnList")
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. "Homestead")
+    w.expectLine("Homestead")
 end)
 
 test("an embedded folder installs nothing", function()
@@ -236,7 +236,7 @@ test("both standalone copies serve only their own row, in either load order", fu
         w.load(order[2])
         for _, folder in ipairs(order) do
             w.hover(folder, 5)
-            w.expectLine(PREFIX .. "Homestead")
+            w.expectLine("Homestead")
         end
         w.hover("Homestead")
         w.expectNone("consumer row")
@@ -249,7 +249,7 @@ test("a copy serves its row when an embedded copy won the bootstrap", function()
     _G.Foundry_1_0 = winner
     w.load(RELEASE)
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. "Homestead")
+    w.expectLine("Homestead")
     T.eq(_G.Foundry_1_0, winner, "library untouched")
     T.eq(next(winner, next(winner)), nil, "nothing added to the library")
 end)
@@ -269,7 +269,7 @@ test("a disabled-but-loaded, unloaded or loading Foundry gets no line", function
     local w = standard()
     w.load(RELEASE)
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. "Homestead")
+    w.expectLine("Homestead")
 
     w.addons[1].disabled = true
     w.hover(RELEASE)
@@ -312,7 +312,7 @@ test("direct required and optional consumers are listed once each, by cleaned ti
     })
     w.load(RELEASE)
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. "[Off] Addon, Both, IconOnly, NoTitle, Sentry, Sift, Sift, zed")
+    w.expectLine("[Off] Addon, Both, IconOnly, NoTitle, Sentry, Sift, Sift, zed")
     T.eq(w.stripArgs.n, 3, "atlases and textures are not maintained")
     T.eq(w.stripArgs[1], false, "color stripped")
     T.eq(w.stripArgs[2], true, "brackets kept")
@@ -329,7 +329,7 @@ test("a long list keeps every name through the last", function()
     local w = world(addons)
     w.load(RELEASE)
     w.hover(RELEASE)
-    w.expectLine(PREFIX .. table.concat(names, ", "))
+    w.expectLine(table.concat(names, ", "))
 end)
 
 test("the installation is scanned once, however long the hover", function()
