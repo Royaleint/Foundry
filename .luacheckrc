@@ -30,6 +30,15 @@ read_globals = {
     "MenuUtil",              -- Entry points: CreateContextMenu; SetupMenu on DropdownButton.
     "Menu",                  -- Raw escape hatch via GetNativeHandles().menu; may be nil on some clients.
     "UIParent",              -- Foundry.Window anchors a caller's frame to it at call time.
+    -- AddonListTooltip.lua adds a line to Blizzard's AddOns list tooltip.
+    "AddonTooltip",
+    "AddonTooltip_Update",
+    "hooksecurefunc",
+    "UnitGUID",
+    "issecretvalue",
+    "Enum",
+    "C_StringUtil",
+    "NORMAL_FONT_COLOR",
 }
 
 -- The module factories (Commands:New / Events:New) take an unused `self` by the

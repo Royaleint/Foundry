@@ -43,11 +43,16 @@ local function eqList(actual, expected, label)
     end
 end
 
-test("embedded manifest loads the same runtime Lua files as the standalone TOC", function()
+test("embedded manifest loads the standalone TOC's files, less the standalone-only tooltip", function()
     local tocFiles = runtimeTocFiles(T.foundryRoot .. "/Foundry-1.0.toc")
     local manifestFiles = manifestScriptFiles(T.foundryRoot .. "/Foundry-1.0.xml")
 
+    T.eq(table.remove(tocFiles), "AddonListTooltip.lua", "last standalone TOC file")
+    -- The ordered comparison also rejects a second copy in either list.
     eqList(manifestFiles, tocFiles, "manifest vs toc")
+    for _, file in ipairs(manifestFiles) do
+        T.truthy(file ~= "AddonListTooltip.lua", "embed manifest excludes the tooltip file")
+    end
 end)
 
 return tests

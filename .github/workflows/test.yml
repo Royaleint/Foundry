@@ -22,7 +22,7 @@ jobs:
         run: luarocks install luacheck
 
       - name: Luacheck
-        run: luacheck Foundry.lua Modules --no-color
+        run: luacheck Foundry.lua Modules AddonListTooltip.lua --no-color
 
       - name: Run test suite
         run: lua Tests/run.lua

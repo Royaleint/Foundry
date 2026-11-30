@@ -847,6 +847,7 @@ end
 T.TAKEOVER_EXEMPT = {
     ["Foundry.Bootstrap"] = "loads the bootstrap file alone against library tables it builds by hand",
     ["Foundry.Packaging"] = "reads the packaging files and loads no library",
+    ["Foundry.AddonListTooltip"] = "loads the standalone-only tooltip file, which takes over nothing",
     ["Foundry.Layout.mixed"] = "loads each copy itself, in the order under test",
     ["Foundry.Layout.copies"] = "loads each copy itself, to check the record each one leaves",
     ["Foundry.Layout.takeover_chain"] = "loads the layout-1 copy and each newer copy itself, to check every takeover directly",
@@ -876,6 +877,7 @@ local suites = {
     { label = "Foundry.List",      cases = assert(loadfile(testsDir .. "/List/list_spec.lua"))(T) },
     { label = "Foundry.Settings",  cases = assert(loadfile(testsDir .. "/Settings/settings_spec.lua"))(T) },
     { label = "Foundry.Tooltip",   cases = assert(loadfile(testsDir .. "/Tooltip/tooltip_spec.lua"))(T) },
+    { label = "Foundry.AddonListTooltip", cases = assert(loadfile(testsDir .. "/Tooltip/addon_list_tooltip_spec.lua"))(T) },
     { label = "Foundry.Menu",      cases = assert(loadfile(testsDir .. "/Menu/menu_spec.lua"))(T) },
     { label = "Foundry.Window",    cases = assert(loadfile(testsDir .. "/Window/window_spec.lua"))(T) },
     { label = "Foundry.Packaging", cases = assert(loadfile(testsDir .. "/Packaging/packaging_spec.lua"))(T) },
