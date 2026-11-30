@@ -1,6 +1,6 @@
 ## Interface: 11509, 16001, 20506, 50504, 120105
 ## Title: Foundry-1.0
-## Notes: Shared library for AddOns:
+## Notes: An alternative to Ace3 for building addons with Blizzard's APIs.
 ## Version: @project-version@
 ## Author: BawrLabs
 ## X-License: MIT
