@@ -28,10 +28,93 @@ local API_VERSION = 4
 -- takingOver are read at file scope only: no function below may capture them.
 local served = F:HasModule("Lifecycle") and F.Lifecycle or nil
 if served == nil and F:HasModule("Lifecycle") then return end
+
+local function regionalNames()
+    return type(_G.RegionalUniqueNamesEnabled) == "function" and _G.RegionalUniqueNamesEnabled() == true
+        and type(_G.UnitNameUnmodified) == "function"
+end
+
+-- API 4's pre-layout resolver closes over the old dispatcher's surname
+-- deadline. Keep that closure and substitute only its empty realm read.
+local function repairLegacyIdentity(lifecycle)
+    if type(lifecycle) ~= "table"
+        or rawget(lifecycle, "_layoutVersion") ~= nil or rawget(lifecycle, "_build") ~= nil
+        or rawget(lifecycle, "API_VERSION") ~= 4 or rawget(lifecycle, "_realmRepairAttempted")
+        or not regionalNames() then return end
+
+    local original = rawget(lifecycle, "_PlayerIdentity")
+    if type(original) ~= "function" then return end
+
+    local warned
+    local function warn()
+        if warned then return end
+        warned = true
+        local source = F.SOURCE
+        local known = type(source) == "string" and source ~= ""
+        print("Foundry: An older version of Foundry" .. (known and " in " .. source or "") .. " is active. "
+            .. "If your addons do not start, update " .. (known and source or "your addons") .. " and reload the game.")
+    end
+
+    if type(IsLoggedIn) ~= "function" or IsLoggedIn() ~= false
+        or type(InCombatLockdown) ~= "function" or InCombatLockdown() then
+        if GetRealmName() == "" then
+            lifecycle._realmRepairAttempted = true
+            warn()
+        end
+        return
+    end
+
+    lifecycle._realmRepairAttempted = true
+    if type(getfenv) ~= "function" or type(setfenv) ~= "function" then
+        warn()
+        return
+    end
+    local ok, environment = pcall(getfenv, original)
+    if not ok or environment ~= _G then
+        warn()
+        return
+    end
+
+    local resolving, placeholder
+    local function realmForResolver()
+        local realm = GetRealmName()
+        if resolving and realm == "" and regionalNames() then
+            placeholder = _G.UNKNOWNOBJECT == "\001" and "\002" or "\001"
+            return placeholder
+        end
+        return realm
+    end
+    local privateEnvironment = setmetatable({ GetRealmName = realmForResolver }, { __index = environment })
+    if not pcall(setfenv, original, privateEnvironment) then
+        warn()
+        return
+    end
+
+    lifecycle._PlayerIdentity = function()
+        resolving, placeholder = true, nil
+        local resolved, name, realm, key, legacyKey = pcall(original)
+        resolving = false
+        if not resolved then error(name, 0) end
+        if name and placeholder then
+            if realm == placeholder and type(key) == "string" and key ~= "" and not key:find(placeholder, 1, true) then
+                return name, nil, key, nil
+            end
+            warn()
+            return nil, "realm identity is not available yet"
+        end
+
+        return name, realm, key, legacyKey
+    end
+end
+
 if served ~= nil then
     -- rawget: a current copy reads none of the newer layout fields on an older
     -- library table through a normal lookup.
-    if rawget(F, "_layoutVersion") ~= 1 then return end
+    local coreLayout = rawget(F, "_layoutVersion")
+    if coreLayout ~= 1 then
+        if coreLayout == nil then repairLegacyIdentity(served) end
+        return
+    end
     local outcome
     local build = rawget(served, "_build")
     local api = rawget(served, "API_VERSION")

@@ -304,4 +304,188 @@ test("a pinned copy and the current code can be loaded one after the other in th
     T.eq(current.API_VERSION, old.API_VERSION, "same API version today")
 end)
 
+local function loadCurrent(source)
+    return T.loadCopy({ root = T.foundryRoot, files = T.FOUNDRY_FILES, addonName = source, version = "1.0.116" })
+end
+
+local function startConsumer(F, key)
+    local phases = {}
+    local controller = F.Lifecycle:New(nil, "LegacyConsumer")
+    local frame = controller:GetNativeHandles().frame
+    _G.LegacyConsumerDB = { char = { [key] = { marker = true } } }
+    controller:OnAddonLoaded(function()
+        local db = assert(F.DB:New({ sv = "LegacyConsumerDB", name = "LegacyConsumer", defaultProfile = true }))
+        T.eq(db.char.marker, true, "existing character settings opened")
+        phases[#phases + 1] = "loaded"
+    end)
+    controller:OnLogin(function() phases[#phases + 1] = "login" end)
+    T.loadedAddons.LegacyConsumer = true
+    T.Fire(frame, "ADDON_LOADED", "LegacyConsumer")
+    return frame, phases
+end
+
+test("legacy startup opens the existing regional character after the surname arrives", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    local originalRealm = GetRealmName
+    T.eq(loadCurrent("NewCarrier"), F, "older copy stays active")
+    -- The realm read during addon loading need not match the one at startup.
+    T.identity.realm = ""
+    local frame, phases = startConsumer(F, "Tester Last")
+    T.eq(#phases, 0, "waiting for surname")
+    T.loggedIn = true
+    T.Fire(frame, "PLAYER_LOGIN")
+    T.Fire(frame, "PLAYER_ENTERING_WORLD", true, false)
+    T.identity.surname = "Last"
+    T.Fire(frame, "UNIT_NAME_UPDATE", "player")
+    T.eq(table.concat(phases, ","), "loaded,login", "startup runs once, in order")
+    local name, realm, key, legacyKey = F.Lifecycle._PlayerIdentity()
+    T.eq(name, "Tester", "first name")
+    T.eq(realm, nil, "no realm")
+    T.eq(key, "Tester Last", "regional key")
+    T.eq(legacyKey, nil, "no realm key to migrate")
+    T.eq(GetRealmName, originalRealm, "client API stays untouched")
+    T.eq(GetRealmName(), "", "client realm remains empty")
+end)
+
+test("legacy repair uses the original surname timeout and installs only once", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    local frame, phases = startConsumer(F, "Tester")
+    loadCurrent("NewCarrier")
+    local repaired = F.Lifecycle._PlayerIdentity
+    loadCurrent("AnotherNewCarrier")
+    T.eq(F.Lifecycle._PlayerIdentity, repaired, "second copy leaves the resolver alone")
+    T.eq(#phases, 0, "install does not release waiting callbacks")
+    T.eq(#T.afters, 0, "install has no timer of its own")
+    T.loggedIn = true
+    T.Fire(frame, "PLAYER_LOGIN")
+    T.Fire(frame, "PLAYER_ENTERING_WORLD", true, false)
+    T.eq(#T.afters, 1, "legacy poll already scheduled")
+    T.eq(T.afters[1].delay, 1, "legacy surname deadline")
+    T.RunAfters()
+    T.eq(table.concat(phases, ","), "loaded,login", "legacy poll releases callbacks")
+end)
+
+test("legacy repair refuses a placeholder in the primary character key", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    F.Lifecycle._PlayerIdentity = function()
+        local realm = GetRealmName()
+        return "Tester", realm, "Tester - " .. realm
+    end
+    loadCurrent("NewCarrier")
+    local frame, phases = startConsumer(F, "Tester")
+    local name, _, key, legacyKey = F.Lifecycle._PlayerIdentity()
+    T.eq(name, nil, "unsafe identity stays unresolved")
+    T.eq(key, nil, "no primary key containing the placeholder")
+    T.eq(legacyKey, nil, "no migration key")
+    T.Fire(frame, "PLAYER_LOGIN")
+    T.eq(#phases, 0, "callbacks cannot open a database with the placeholder key")
+    local savedKey = next(_G.LegacyConsumerDB.char)
+    T.eq(savedKey, "Tester", "existing settings stay on their key")
+    T.eq(next(_G.LegacyConsumerDB.char, savedKey), nil, "no new character data")
+    T.eq(#T.output, 1, "repeated calls warn once")
+    T.truthy(T.output[1]:find("LegacyCarrier", 1, true), "warning names the old copy's addon")
+end)
+
+test("legacy repair preserves the database migration when a real realm arrives", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    loadCurrent("NewCarrier")
+    T.identity.realm, T.identity.surname = "Test Realm", "Last"
+    local _, _, key, legacy = F.Lifecycle._PlayerIdentity()
+    T.eq(key, "Tester Last", "regional key")
+    T.eq(legacy, "Tester - Test Realm", "real realm provides a migration key")
+    local _, phases = startConsumer(F, legacy)
+    T.eq(table.concat(phases, ","), "loaded", "startup opens migrated settings")
+    T.eq(_G.LegacyConsumerDB.char[legacy], nil, "settings removed from the legacy key")
+    T.eq(_G.LegacyConsumerDB.char[key].marker, true, "settings moved to the regional key")
+end)
+
+test("legacy repair refuses to pick a character key after login", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    local original = F.Lifecycle._PlayerIdentity
+    local frame, phases = startConsumer(F, "Tester")
+    T.loggedIn = true
+    T.Fire(frame, "PLAYER_LOGIN")
+    T.Fire(frame, "PLAYER_ENTERING_WORLD", true, false)
+    T.RunAfters()
+    T.identity.surname = "Last"
+    T.identity.realm = "Test Realm"
+    loadCurrent("NewCarrier")
+    T.eq(#T.output, 0, "late load has nothing to report when the realm is available")
+    T.eq(F.Lifecycle._PlayerIdentity, original, "late load with a realm leaves the resolver alone")
+    T.identity.realm = ""
+    loadCurrent("AnotherNewCarrier")
+    T.Fire(frame, "UNIT_NAME_UPDATE", "player")
+    loadCurrent("ThirdNewCarrier")
+    T.eq(F.Lifecycle._PlayerIdentity, original, "late load leaves the resolver alone")
+    T.eq(#phases, 0, "late load never starts consumers under the wrong character")
+    T.eq(_G.LegacyConsumerDB.char["Tester Last"], nil, "no new character settings")
+    T.eq(#T.output, 1, "late load prints one message")
+    T.truthy(T.output[1]:find("LegacyCarrier", 1, true), "warning names the old copy's addon")
+end)
+
+test("legacy repair leaves standard realms and unsupported old resolvers alone", function()
+    T.installMocks("1.0.116")
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    local original = F.Lifecycle._PlayerIdentity
+    loadCurrent("NewCarrier")
+    T.eq(F.Lifecycle._PlayerIdentity, original, "standard realm resolver untouched")
+    local _, _, key = F.Lifecycle._PlayerIdentity()
+    T.eq(key, "Tester - Test Realm", "standard realm key")
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    F = T.loadOldCopy("v1.0.4", "LegacyCarrier", "1.0.4")
+    original = F.Lifecycle._PlayerIdentity
+    loadCurrent("NewCarrier")
+    T.eq(F.Lifecycle._PlayerIdentity, original, "unsupported resolver untouched")
+    T.eq(#T.output, 0, "no message for an unsupported resolver")
+end)
+
+test("legacy repair warns if the client refuses the resolver environment", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    local original = F.Lifecycle._PlayerIdentity
+    local setEnvironment = setfenv
+    _G.setfenv = function() error("resolver environment unavailable") end
+    local loaded, err = pcall(loadCurrent, "NewCarrier")
+    _G.setfenv = setEnvironment
+    T.truthy(loaded, tostring(err))
+    T.eq(F.Lifecycle._PlayerIdentity, original, "failed setup leaves the resolver alone")
+    T.identity.realm = ""
+    loadCurrent("AnotherNewCarrier")
+    T.eq(#T.output, 1, "client refusal prints once, even when the realm was initially available")
+    T.truthy(T.output[1]:find("LegacyCarrier", 1, true), "warning names the old copy's addon")
+    T.truthy(T.output[1]:find("If your addons do not start", 1, true), "notice gives conditional advice")
+end)
+
+test("legacy repair uses generic advice when combat prevents repair and no carrier is known", function()
+    T.installMocks("1.0.116")
+    T.SetRegional(true)
+    T.identity.realm = ""
+    T.inCombat = true
+    local F = T.loadOldCopy("v1.0.114", "LegacyCarrier", "1.0.114")
+    F.SOURCE = nil
+    local original = F.Lifecycle._PlayerIdentity
+    loadCurrent("NewCarrier")
+    loadCurrent("AnotherNewCarrier")
+    T.eq(F.Lifecycle._PlayerIdentity, original, "combat leaves the resolver alone")
+    T.eq(#T.output, 1, "combat guard warns once")
+    T.truthy(T.output[1]:find("update your addons", 1, true), "notice advises an update")
+end)
+
 return tests
