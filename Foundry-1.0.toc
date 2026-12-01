@@ -1,4 +1,4 @@
-## Interface: 11509, 16001, 20506, 50504, 120105
+## Interface: 11509, 16001, 20506, 50504, 120107
 ## Title: Foundry-1.0
 ## Notes: A library alternative to Ace3 for addons building with Blizzard APIs
 ## Version: @project-version@

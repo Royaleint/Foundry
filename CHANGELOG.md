@@ -2,6 +2,14 @@
 
 All notable changes to Foundry-1.0 are recorded here.
 
+## [1.0.117] - 2026-12-01
+
+### Fixed
+- On WoW Forever, addons can now start when an embedded copy of Foundry 1.0.106 through 1.0.114 loads first. If Foundry 1.0.117 loads before login and out of combat, those addons can open their existing character settings even when the game supplies no realm name.
+
+### Changed
+- Foundry now appears under **Library** in the AddOns list. The description identifies Foundry as an alternative to Ace3 for addons built with Blizzard APIs. When standalone Foundry is enabled and loaded, hover over its entry in game to see the names of installed addons that list it as a required or optional dependency. Their names appear in cyan.
+
 ## [1.0.116] - 2026-11-20
 
 ### Fixed

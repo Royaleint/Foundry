@@ -18,7 +18,7 @@ if not F then
         .. "to have loaded first; _G.Foundry_1_0 is missing.", 0)
 end
 
-local BUILD = 3
+local BUILD = 4
 local API_VERSION = 4
 
 -- An older Lifecycle already serving is upgraded in place when this copy is
