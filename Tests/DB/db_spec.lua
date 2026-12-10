@@ -1272,6 +1272,54 @@ for _, build in ipairs({ "@project-version@", "1.0.117" }) do
     end
 end
 
+for _, build in ipairs({ "@project-version@", "1.0.117" }) do
+    test("schema-steps: converting a scalar through db.global restores table defaults in " .. build, function()
+        local F = freshLoaded(build)
+        _G.TestDB = { global = { metadata = "legacy" } }
+        local defaults = { global = { metadata = { enabled = true, limit = 3 }, sibling = 5 } }
+        local schema = { version = 2, key = "global.metadata.version", migrate = function(db)
+            local g = db.global
+            T.eq(g.sibling, 5, "unrelated default available during migration")
+            g.metadata = { legacy = g.metadata, limit = 7 }
+        end }
+        local db = newHS(F, { schema = schema, defaults = defaults })
+        T.eq(db.global.metadata.enabled, true, "converted table receives defaults immediately")
+        T.eq(db.global.metadata.limit, 7, "migration write overrides default")
+        T.eq(db.global.metadata.legacy, "legacy", "original scalar preserved")
+        T.eq(db.global.metadata.version, 2, "schema stamped")
+        fireLogout()
+        local saved = deepCopy(_G.TestDB)
+        T.eq(saved.global.metadata.enabled, nil, "materialized default stripped at logout")
+        F = freshLoaded(build)
+        _G.TestDB = saved
+        schema.migrate = function() error("migration ran again") end
+        local reopened = newHS(F, { schema = schema, defaults = defaults })
+        T.eq(reopened.global.metadata.enabled, true, "default available after reload")
+        T.eq(reopened.global.metadata.limit, 7, "override survives reload")
+    end)
+end
+
+test("schema-steps: a deep blocked parent keeps its scalar until the retry explicitly clears it", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { settings = { metadata = false } } }
+    local defaults = { global = { settings = { metadata = { enabled = true }, sibling = 17 } } }
+    local schema = { version = 3, key = "global.settings.metadata.version", migrate = function(db)
+        T.eq(db.global.settings.metadata, false, "migration can read original scalar")
+    end }
+    T.raises(function() newHS(F, { schema = schema, defaults = defaults }) end, "unrepaired scalar", "global.settings.metadata")
+    fireLogout()
+    T.eq(_G.TestDB.global.settings.metadata, false, "refused save still contains the scalar")
+    schema.migrate = function(db)
+        local settings = db.global.settings
+        settings.metadata = nil
+        settings.sibling = nil
+    end
+    local db = newHS(F, { schema = schema, defaults = defaults })
+    T.eq(db.global.settings.metadata.enabled, true, "deferred subtree restored")
+    T.eq(db.global.settings.metadata.version, 3, "cleared parent stamped")
+    T.eq(db.global.settings.sibling, nil, "unrelated default is not reapplied")
+end)
+
 test("schema-steps: check the actual parent after migration and keep the recursive guard", function()
     local F = freshLoaded()
     _G.TestDB = { global = { metadata = {} } }
@@ -1302,30 +1350,34 @@ test("schema-steps: logout preserves the conflicting scalar when it equals a sha
 end)
 
 for _, scenario in ipairs({ "fresh", "existing", "migration reads defaults" }) do
-    test("schema-steps: a scalar supplied only by defaults does not survive logout (" .. scenario .. ")", function()
+    test("schema-steps: a default-only scalar yields to the stamp (" .. scenario .. ")", function()
         local F = freshLoaded()
-        if scenario == "fresh" then
-            _G.TestDB = nil
-        else
-            _G.TestDB = { global = { keep = 7 } }
-        end
-        local defaults = { global = { metadata = false } }
+        _G.TestDB = nil
+        if scenario ~= "fresh" then _G.TestDB = { global = { keep = 7 } } end
+        local defaults = { global = { metadata = false, sibling = 3 } }
+        local migrations = 0
         local schema = { version = 4, key = "global.metadata.version", migrate = function(db)
+            migrations = migrations + 1
             if scenario == "migration reads defaults" then
-                local _ = db.global
+                T.eq(db.global.metadata, nil, "incompatible default omitted during migration")
+                T.eq(db.global.sibling, 3, "sibling default applied")
             end
         end }
-        T.raises(function() newHS(F, { schema = schema, defaults = defaults }) end, "incompatible defaults", "global.metadata")
+        local db = newHS(F, { schema = schema, defaults = defaults })
+        T.eq(db.global.metadata.version, 4, "missing stamp path created")
+        T.eq(migrations, scenario == "fresh" and 0 or 1, "initial migration count")
         fireLogout()
         local saved = deepCopy(_G.TestDB)
-        T.eq(saved and saved.global and saved.global.metadata, nil, "no default-derived scalar persisted")
-        if scenario ~= "fresh" then T.eq(saved.global.keep, 7, "unrelated saved value preserved") end
+        T.eq(saved.global.metadata.version, 4, "stamp persisted")
+        T.eq(saved.global.sibling, nil, "sibling default stripped")
+        T.eq(defaults.global.metadata, false, "caller defaults preserved")
+        if scenario ~= "fresh" then T.eq(saved.global.keep, 7, "saved sibling retained") end
 
         F = freshLoaded()
         _G.TestDB = saved
-        schema.migrate = noop
-        local db = newHS(F, { schema = schema, defaults = { global = {} } })
-        T.eq(db.global.metadata.version, 4, "corrected defaults open the saved data without a repair migration")
+        local reopened = newHS(F, { schema = schema, defaults = defaults })
+        T.eq(reopened.global.metadata.version, 4, "same configuration reopens")
+        T.eq(migrations, scenario == "fresh" and 0 or 1, "no repeat migration")
     end)
 end
 
@@ -1368,10 +1420,77 @@ test("schema-steps: a migration cannot destroy its reservation and open a second
     T.eq(newHS(F, { schema = schema }).global.version, 2, "same-slot retry")
 end)
 
+test("schema-steps: release warning cannot publish two controllers for the same save", function()
+    local F = freshLoaded("1.0.117")
+    _G.TestDB = { global = { version = "old" } }
+    local hookOK, hookResult, migrations = nil, nil, 0
+    local schema = { version = 2, key = "global.version", migrate = function() migrations = migrations + 1 end }
+    local previousPrint = print
+    _G.print = function(message)
+        previousPrint(message)
+        if message:find("not a number", 1, true) then
+            hookOK, hookResult = pcall(newHS, F)
+        end
+    end
+    local ok, db = pcall(newHS, F, { schema = schema })
+    _G.print = previousPrint
+    T.eq(hookOK, false, "recursive warning hook refused while owner holds the slot")
+    T.truthy(tostring(hookResult):find("already has a live controller", 1, true), "ownership diagnostic")
+    T.truthy(ok, "outer constructor completes its repair")
+    T.eq(migrations, 1, "one migration")
+    T.eq(db.global.version, 2, "successful owner stamped the save")
+    db:Destroy()
+    T.eq(newHS(F).global.version, 2, "slot reusable after owner destruction")
+end)
+
+test("logout-strip: a failed migration's defaults are stripped after an unread retry", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { version = 1 } }
+    local defaults = { profile = { temporary = 3, changed = 5 } }
+    local schema = { version = 2, key = "global.version", migrate = function(db)
+        T.eq(db.profile.temporary, 3, "first migration materialized the profile")
+        db.profile.changed = 19
+        error("migration interrupted")
+    end }
+    T.raises(function() newHS(F, { defaults = defaults, schema = schema }) end, "first failure", "migration interrupted")
+    schema.migrate = noop
+    local db = newHS(F, { defaults = defaults, schema = schema })
+    T.eq(db.global.version, 2, "retry succeeded")
+    fireLogout()
+    T.eq(_G.TestDB.profiles.Default.temporary, nil, "unread retry still strips materialized default")
+    T.eq(_G.TestDB.profiles.Default.changed, 19, "migration write survives")
+end)
+
+
+test("logout-strip: an unread retry only strips compatible defaults on the original section", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { version = 1 } }
+    local first = { profile = { options = { same = false, old = "OLD" } }, char = { copied = 1 } }
+    local schema = { version = 2, key = "global.version", migrate = function(db)
+        db.profile.options.custom = "choice"
+        db.char.copied = 1
+        error("interrupted")
+    end }
+    T.raises(function() newHS(F, { defaults = first, schema = schema }) end, "first", "interrupted")
+    local replacement = { copied = 1 }
+    _G.TestDB.char[CHARKEY] = replacement
+    local current = { profile = { options = { same = false, old = "NEW", custom = "choice" } }, char = { copied = 1 } }
+    schema.migrate = noop
+    newHS(F, { defaults = current, schema = schema })
+    fireLogout()
+    local options = _G.TestDB.profiles.Default.options
+    T.eq(options.same, nil, "unchanged boolean default stripped")
+    T.eq(options.old, "OLD", "old value differs from current default")
+    T.eq(options.custom, "choice", "newly declared default did not materialize the user value")
+    T.eq(_G.TestDB.char[CHARKEY].copied, 1, "replacement section retains its data")
+end)
+
 test("schema-steps: a warning registration error frees the slot without advancing the stamp", function()
     local F = freshLoaded()
     _G.TestDB = { global = { version = 1 } }
-    local schema = { version = 2, key = "global.version", migrate = noop }
+    local schema = { version = 2, key = "global.version", migrate = function(db)
+        db.global.runs = (db.global.runs or 0) + 1
+    end }
     local newEvents = F.Events.New
     F.Events.New = function(...)
         local controller = newEvents(...)
@@ -1392,6 +1511,23 @@ test("schema-steps: a warning registration error frees the slot without advancin
         pcall(T.Fire, frame, "SAVED_VARIABLES_TOO_LARGE", "TestAddon")
     end
     T.eq(calls, 1, "retry receives one callback across registered frames")
+    T.eq(db.global.runs, 1, "registration failure must not replay a non-idempotent migration")
+end)
+
+test("schema-steps: warning setup failure leaves a fresh save fresh on retry", function()
+    local F = freshLoaded()
+    _G.TestDB = nil
+    local migrations = 0
+    local schema = { version = 2, key = "global.version", migrate = function()
+        migrations = migrations + 1
+    end }
+    local newEvents = F.Events.New
+    F.Events.New = function() error("warning setup interrupted") end
+    T.raises(function() newHS(F, { schema = schema }) end, "warning setup", "warning setup interrupted")
+    F.Events.New = newEvents
+    local db = newHS(F, { schema = schema })
+    T.eq(db.global.version, 2, "fresh save stamped on retry")
+    T.eq(migrations, 0, "fresh save never needs migration")
 end)
 
 -- schema-stamp-non-number-release-path (Rev 4, F3) -- release build PRINTS the

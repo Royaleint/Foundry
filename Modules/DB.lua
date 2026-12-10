@@ -325,12 +325,30 @@ local function stripDefaults(stored, defaults)
                     stored[k] = nil
                 end
             end
-        else
-            if sv == dv then
-                stored[k] = nil
-            end
+        elseif sv == dv then
+            stored[k] = nil
         end
     end
+end
+
+-- The active store never read this section. Strip only shared defaults and
+-- only prune empty branches when this strip removed their last value.
+local function stripCompatibleDefaults(stored, defaults, prior)
+    local removed = false
+    for k, previous in pairs(prior) do
+        local sv, dv = stored[k], defaults[k]
+        if type(previous) == "table" then
+            if type(sv) == "table" and type(dv) == "table" and stripCompatibleDefaults(sv, dv, previous)
+                and next(sv) == nil then
+                stored[k] = nil
+                removed = true
+            end
+        elseif sv == dv and dv == previous then
+            stored[k] = nil
+            removed = true
+        end
+    end
+    return removed
 end
 
 local function splitPath(path)
@@ -345,7 +363,20 @@ end
 -- The logout strip (rides Lifecycle's post-logout seam)
 --------------------------------------------------------------------------------
 
-local function stripStore(store)
+local function stripPriorSection(store, section, stored, failed)
+    if store.materialized[section] then return end
+    local defaults = store.defaults[section]
+    if type(stored) ~= "table" or type(defaults) ~= "table" then return end
+    for i = 1, #failed do
+        local attempt = failed[i]
+        local prior = attempt.defaults[section]
+        if type(prior) == "table" and rawequal(attempt.sections[section], stored) then
+            stripCompatibleDefaults(stored, defaults, prior)
+        end
+    end
+end
+
+local function stripStore(store, failed)
     local sv = store.sv
     if type(sv) ~= "table" then return end
     local defaults = store.defaults
@@ -366,6 +397,15 @@ local function stripStore(store)
             and type(sv.char) == "table"
             and type(sv.char[store.charKey]) == "table" then
             stripDefaults(sv.char[store.charKey], defaults.char)
+        end
+        if failed then
+            stripPriorSection(store, SECTION_GLOBAL, sv.global, failed)
+            if type(sv.profiles) == "table" then
+                stripPriorSection(store, SECTION_PROFILE, sv.profiles[store.profileKey], failed)
+            end
+            if type(sv.char) == "table" then
+                stripPriorSection(store, SECTION_CHAR, sv.char[store.charKey], failed)
+            end
         end
     end
 
@@ -390,11 +430,23 @@ local function stripStore(store)
     end
 end
 
--- Only the newest store per sv table strips at logout -- stripping an
--- older, Destroyed store's stale defaults could delete data the user set.
+-- The newest defaults govern each save. A failed constructor may already
+-- have materialized a section that the newest store leaves unread.
 local function onLogout()
-    local newest = {}
-    for i = 1, #stores do newest[stores[i].sv] = stores[i] end
+    local newest, failedBySave = {}, {}
+    for i = 1, #stores do
+        local store = stores[i]
+        local sv = store.sv
+        newest[sv] = store
+        if store.materialized.failedConstruction then
+            local failed = failedBySave[sv]
+            if not failed then
+                failed = {}
+                failedBySave[sv] = failed
+            end
+            failed[#failed + 1] = store
+        end
+    end
     local snapshot, n = {}, 0
     for i = 1, #stores do
         local s = stores[i]
@@ -402,7 +454,8 @@ local function onLogout()
     end
     local raised, firstErr = false, nil
     for i = 1, n do
-        local ok, err = pcall(stripStore, snapshot[i])
+        local store = snapshot[i]
+        local ok, err = pcall(stripStore, store, failedBySave[store.sv])
         if not ok and not raised then raised, firstErr = true, err end
     end
     if raised then
@@ -685,18 +738,18 @@ local function planLegacyMove(existing, charKey, legacyKey, first)
     return true
 end
 
-local function readRawStamp(sv, pathParts)
-    local node = sv
-    for i = 1, #pathParts do
-        if type(node) ~= "table" then return nil, i - 1, node end
+local function readStampPath(node, pathParts, depth)
+    for i = 1, depth do
+        if node == nil then return nil end
+        if type(node) ~= "table" then return nil, i - 1 end
         node = node[pathParts[i]]
     end
     return node
 end
 
--- Copy just the branch that leads to the scalar default. A migration may
--- materialize global after replacing a parent, while a refused store must
--- leave a saved default-equal parent intact at logout.
+-- Omit a scalar default that would occupy a stamp parent. Copy only its
+-- branch so other defaults still apply during migration. A refused store
+-- also needs this copy to preserve a saved default-equal parent at logout.
 local function withoutStampParentDefault(defaults, pathParts, index, parentIndex)
     local key = pathParts[index]
     local copy = {}
@@ -722,22 +775,52 @@ local function checkStampParents(store, pathParts)
     end
 end
 
-local function writeStamp(sv, pathParts, value)
-    local node = sv
-    for i = 1, #pathParts - 1 do
+local function ensureStampParents(node, pathParts, depth)
+    for i = 1, depth do
         local key = pathParts[i]
         if node[key] == nil then
             node[key] = {}
         end
         node = node[key]
     end
-    node[pathParts[#pathParts]] = value
+    return node
 end
 
-local function initializeStore(c, store, schema, schemaPath, freshSV, storedVersion)
+-- Reading db.global during a migration must leave the legacy scalar in place
+-- so the callback can convert it. Apply that parent's table default afterward.
+local function deferStampParentDefault(store, pathParts)
+    local _, blockedAt = readStampPath(store.sv, pathParts, #pathParts)
+    local branch = blockedAt and readStampPath(store.defaults, pathParts, blockedAt)
+    if type(branch) ~= "table" then return end
+
+    local defaults = store.defaults
+    store.defaults = withoutStampParentDefault(defaults, pathParts, 1, blockedAt)
+    return { defaults = defaults, branch = branch, depth = blockedAt }
+end
+
+local function restoreStampParentDefault(store, pathParts, deferred)
+    store.defaults = deferred.defaults
+    if store.materialized[SECTION_GLOBAL] then
+        local parent = ensureStampParents(store.sv, pathParts, deferred.depth)
+        local path = table.concat(pathParts, ".", 1, deferred.depth) .. "."
+        applyDefaults(parent, deferred.branch, store.onMismatch, path)
+    end
+end
+
+local function initializeStore(c, store, schema, schemaPath, freshSV, storedVersion, stampDiagnostic)
+    if stampDiagnostic then
+        F:RaiseDevError(stampDiagnostic)
+    end
+    registerSizeWarning()
+    if freshSV then
+        _G[store.svName] = store.sv
+    end
+
     local stamp = schema and (freshSV or storedVersion ~= schema.version)
     if stamp then
+        local deferred
         if not freshSV then
+            deferred = deferStampParentDefault(store, schemaPath)
             local version = type(storedVersion) == "number" and storedVersion or nil
             local ok, err = pcall(schema.migrate, c, version)
             if not ok then
@@ -753,14 +836,14 @@ local function initializeStore(c, store, schema, schemaPath, freshSV, storedVers
         -- would overwrite it. Defaults can also introduce a new conflict.
         local conflict = checkStampParents(store, schemaPath)
         if conflict then return conflict end
+        if deferred then
+            restoreStampParentDefault(store, schemaPath, deferred)
+        end
         materialize(store, SECTION_GLOBAL)
         conflict = checkStampParents(store, schemaPath)
         if conflict then return conflict end
-    end
-
-    registerSizeWarning()
-    if stamp then
-        writeStamp(store.sv, schemaPath, schema.version)
+        local parent = ensureStampParents(store.sv, schemaPath, #schemaPath - 1)
+        parent[schemaPath[#schemaPath]] = schema.version
     end
 end
 
@@ -926,30 +1009,27 @@ function DB:New(config)
         end
     end
 
-    local storedVersion
+    local storedVersion, stampDiagnostic
     local initialDefaults = defaults
     if schema then
-        local blockedAt, blockedValue
-        storedVersion, blockedAt, blockedValue = readRawStamp(existing, schemaPath)
+        storedVersion = readStampPath(existing, schemaPath, #schemaPath)
         if type(storedVersion) == "number" and storedVersion > schema.version then
             refuse("DB:New: stored schema version " .. storedVersion
                 .. " is newer than this build's declared version " .. schema.version
                 .. " (downgrade); construction refused, SavedVariables untouched")
         end
-        -- In dev builds this raises before any store writes. Releases report
-        -- the same diagnostic and let migrate(db, nil) repair the old stamp.
+        -- A dev error belongs in preflight. A release print hook can call
+        -- New again, so the warning waits until this construction owns the slot.
         if storedVersion ~= nil and type(storedVersion) ~= "number" then
-            F:RaiseDevError("DB:New: schema stamp at '" .. schema.key
+            stampDiagnostic = "DB:New: schema stamp at '" .. schema.key
                 .. "' is present but not a number (got a " .. type(storedVersion)
                 .. "); it bypasses the downgrade check by type and is treated as "
-                .. "unversioned -- migrate(db, nil) runs and the stamp is overwritten")
+                .. "unversioned -- migrate(db, nil) runs and the stamp is overwritten"
+            if F.IS_DEV_BUILD then
+                F:RaiseDevError(stampDiagnostic)
+            end
         end
         if scalarDefaultParent and storedVersion ~= schema.version then
-            if blockedAt and blockedAt <= scalarDefaultParent and blockedValue == nil then
-                refuse(("DB:New: cannot write schema stamp at '%s' because the default for '%s'"
-                    .. " would create a scalar parent."):format(schema.key,
-                        table.concat(schemaPath, ".", 1, scalarDefaultParent)))
-            end
             initialDefaults = withoutStampParentDefault(defaults, schemaPath, 1, scalarDefaultParent)
         end
     end
@@ -957,10 +1037,9 @@ function DB:New(config)
     -- Preflight is read-only. The migration can change the stamp's parent
     -- tables, so their final shape is checked after it runs.
 
-    if freshSV then
-        _G[config.sv] = {}
-    end
-    local sv = _G[config.sv]
+    -- Keep a fresh root private until native registration succeeds. A retry
+    -- after registration fails still needs to skip the migration.
+    local sv = existing or {}
 
     -- One-time move of legacy-key data onto charKey.
     if movePlanned then
@@ -1007,11 +1086,15 @@ function DB:New(config)
     controllerStore[c] = store
     liveControllers[config.sv] = c
 
-    -- A failed store still strips any defaults it materialized at logout.
-    -- Its provisional controller never becomes a size-warning recipient.
-    local initialized, failure = pcall(initializeStore, c, store, schema, schemaPath, freshSV, storedVersion)
+    -- The failed attempt may have materialized defaults for the logout
+    -- strip, but its controller never becomes a size-warning recipient.
+    local initialized, failure = pcall(initializeStore, c, store, schema, schemaPath,
+        freshSV, storedVersion, stampDiagnostic)
     if not initialized or failure then
         store.destroyed = true
+        if store.defaults and next(store.materialized) then
+            store.materialized.failedConstruction = true
+        end
         store.sizeWarningHandlers = {}
         if liveControllers[store.svName] == c then
             liveControllers[store.svName] = nil
