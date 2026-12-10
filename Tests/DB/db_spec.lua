@@ -1226,6 +1226,172 @@ test("schema-steps: a present-but-non-number stamp raises a loud dev diagnostic 
             defaults = { global = {} },
             schema = { version = 4, key = "global.schemaVersion", migrate = noop } })
     end, "non-number stamp dev raise", "is present but not a number")
+    _G.TestDB.global.schemaVersion = 4
+    local db = newHS(F, { schema = { version = 4, key = "global.schemaVersion", migrate = noop } })
+    T.eq(db.global.data, 1, "corrected save opens in the same session")
+end)
+
+for _, build in ipairs({ "@project-version@", "1.0.117" }) do
+    for _, original in ipairs({ "player value", false, 42 }) do
+        test("schema-steps: nested stamp preserves " .. type(original) .. " parent in " .. build, function()
+            local F = freshLoaded(build)
+            _G.TestDB = { global = { metadata = original } }
+            local provisional, oldWarnings, newWarnings = nil, 0, 0
+            local schema = { version = 4, key = "global.metadata.version", migrate = function(db, version)
+                T.eq(version, nil, "blocked path has no readable version")
+                provisional = db
+                db:OnSavedVariablesTooLarge(function() oldWarnings = oldWarnings + 1 end)
+            end }
+            T.raises(function() newHS(F, { schema = schema }) end, "stamp refusal", "global.metadata")
+            T.eq(_G.TestDB.global.metadata, original, "preserves scalar")
+            T.raises(function() return provisional.global end, "failed handle invalidated", "destroyed")
+            fireLogout()
+            T.eq(_G.TestDB.global.metadata, original, "preserved on logout")
+
+            schema.migrate = function(db)
+                db.global.metadata = { legacy = db.global.metadata }
+            end
+            local db = newHS(F, { schema = schema })
+            T.eq(db.global.metadata.legacy, original, "migration explicitly converted scalar")
+            T.eq(db.global.metadata.version, 4, "stamped after conversion")
+            db:OnSavedVariablesTooLarge(function() newWarnings = newWarnings + 1 end)
+            for _, frame in ipairs(T.frames) do
+                pcall(T.Fire, frame, "SAVED_VARIABLES_TOO_LARGE", "TestAddon")
+            end
+            T.eq(oldWarnings, 0, "failed controller receives no warning")
+            T.eq(newWarnings, 1, "successful retry receives one warning")
+            fireLogout()
+            local saved = deepCopy(_G.TestDB)
+            F = freshLoaded(build)
+            _G.TestDB = saved
+            schema.migrate = function() error("migration ran twice") end
+            local reopened = newHS(F, { schema = schema })
+            T.eq(reopened.global.metadata.legacy, original, "converted data survived reload")
+            T.eq(reopened.global.metadata.version, 4, "version survived reload")
+        end)
+    end
+end
+
+test("schema-steps: check the actual parent after migration and keep the recursive guard", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { metadata = {} } }
+    local schema = { version = 1, key = "global.metadata.version", migrate = function(db)
+        T.raises(function() newHS(F) end, "recursive constructor", "already has a live controller")
+        db.global.metadata = false
+    end }
+    T.raises(function() newHS(F, { schema = schema }) end, "migration introduced conflict", "global.metadata")
+    T.eq(_G.TestDB.global.metadata, false, "preserves migration write")
+    _G.TestDB.global.metadata = nil
+    schema.migrate = noop
+    local db = newHS(F, { schema = schema })
+    T.eq(db.global.metadata.version, 1, "missing parent created on retry")
+end)
+
+test("schema-steps: logout preserves the conflicting scalar when it equals a shared default", function()
+    local F = freshLoaded()
+    local defaults = { global = { metadata = false, sibling = 3 } }
+    _G.TestDB = { global = { metadata = false } }
+    local schema = { version = 1, key = "global.metadata.version", migrate = function(db)
+        T.eq(db.global.sibling, 3, "materializes global defaults")
+    end }
+    T.raises(function() newHS(F, { schema = schema, defaults = defaults }) end, "blocked parent", "global.metadata")
+    fireLogout()
+    T.eq(_G.TestDB.global.metadata, false, "preserves default-equal scalar")
+    T.eq(_G.TestDB.global.sibling, nil, "unrelated default stripped")
+    T.eq(defaults.global.metadata, false, "shared defaults untouched")
+end)
+
+for _, scenario in ipairs({ "fresh", "existing", "migration reads defaults" }) do
+    test("schema-steps: a scalar supplied only by defaults does not survive logout (" .. scenario .. ")", function()
+        local F = freshLoaded()
+        if scenario == "fresh" then
+            _G.TestDB = nil
+        else
+            _G.TestDB = { global = { keep = 7 } }
+        end
+        local defaults = { global = { metadata = false } }
+        local schema = { version = 4, key = "global.metadata.version", migrate = function(db)
+            if scenario == "migration reads defaults" then
+                local _ = db.global
+            end
+        end }
+        T.raises(function() newHS(F, { schema = schema, defaults = defaults }) end, "incompatible defaults", "global.metadata")
+        fireLogout()
+        local saved = deepCopy(_G.TestDB)
+        T.eq(saved and saved.global and saved.global.metadata, nil, "no default-derived scalar persisted")
+        if scenario ~= "fresh" then T.eq(saved.global.keep, 7, "unrelated saved value preserved") end
+
+        F = freshLoaded()
+        _G.TestDB = saved
+        schema.migrate = noop
+        local db = newHS(F, { schema = schema, defaults = { global = {} } })
+        T.eq(db.global.metadata.version, 4, "corrected defaults open the saved data without a repair migration")
+    end)
+end
+
+test("schema-steps: a scalar default cannot obstruct an explicit legacy repair", function()
+    local F = freshLoaded("1.0.117")
+    _G.TestDB = { global = { metadata = false } }
+    local defaults = { global = { metadata = false, sibling = 3 } }
+    local schema = { version = 4, key = "global.metadata.version", migrate = function(db)
+        db.sv.global.metadata = nil
+        T.eq(db.global.sibling, 3, "unrelated defaults are available inside migration")
+    end }
+    local db = newHS(F, { schema = schema, defaults = defaults })
+    T.eq(db.global.metadata.version, 4, "migration cleared the old parent and stamping succeeded")
+    T.eq(defaults.global.metadata, false, "caller's defaults preserved")
+    fireLogout()
+    T.eq(_G.TestDB.global.metadata.version, 4, "version retained")
+    T.eq(_G.TestDB.global.sibling, nil, "unrelated default stripped")
+end)
+
+test("schema-steps: migration may replace the raw global section with a scalar", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = {} }
+    local schema = { version = 1, key = "global.metadata.version", migrate = function(db)
+        db.sv.global = "written by migration"
+    end }
+    T.raises(function() newHS(F, { schema = schema }) end, "root conflict", "global")
+    T.eq(_G.TestDB.global, "written by migration", "raw migration write preserved")
+end)
+
+test("schema-steps: a migration cannot destroy its reservation and open a second controller", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { version = 1 } }
+    local schema = { version = 2, key = "global.version", migrate = function(db)
+        db:Destroy()
+        T.raises(function() newHS(F) end, "recursive construction after Destroy", "already has a live controller")
+    end }
+    T.raises(function() newHS(F, { schema = schema }) end, "destroyed provisional controller", "destroyed")
+    T.eq(_G.TestDB.global.version, 1, "unsuccessful migration leaves original version")
+    schema.migrate = noop
+    T.eq(newHS(F, { schema = schema }).global.version, 2, "same-slot retry")
+end)
+
+test("schema-steps: a warning registration error frees the slot without advancing the stamp", function()
+    local F = freshLoaded()
+    _G.TestDB = { global = { version = 1 } }
+    local schema = { version = 2, key = "global.version", migrate = noop }
+    local newEvents = F.Events.New
+    F.Events.New = function(...)
+        local controller = newEvents(...)
+        local register = controller.Register
+        controller.Register = function(self, ...)
+            register(self, ...)
+            error("warning registration failed")
+        end
+        return controller
+    end
+    T.raises(function() newHS(F, { schema = schema }) end, "warning setup", "warning registration failed")
+    F.Events.New = newEvents
+    T.eq(_G.TestDB.global.version, 1, "stamp still at original version")
+    local calls = 0
+    local db = newHS(F, { schema = schema })
+    db:OnSavedVariablesTooLarge(function() calls = calls + 1 end)
+    for _, frame in ipairs(T.frames) do
+        pcall(T.Fire, frame, "SAVED_VARIABLES_TOO_LARGE", "TestAddon")
+    end
+    T.eq(calls, 1, "retry receives one callback across registered frames")
 end)
 
 -- schema-stamp-non-number-release-path (Rev 4, F3) -- release build PRINTS the

@@ -262,8 +262,14 @@ I.onSavedVariablesTooLarge = onSavedVariablesTooLarge
 
 local function registerSizeWarning()
     if S.sizeWarningEvents then return end
-    S.sizeWarningEvents = F.Events:New("Foundry.DB")
-    S.sizeWarningEvents:Register("SAVED_VARIABLES_TOO_LARGE", I.onSavedVariablesTooLarge)
+    local warningController = F.Events:New("Foundry.DB")
+    local ok, err = pcall(warningController.Register, warningController,
+        "SAVED_VARIABLES_TOO_LARGE", I.onSavedVariablesTooLarge)
+    if not ok then
+        warningController:Destroy()
+        error(err, 0)
+    end
+    S.sizeWarningEvents = warningController
 end
 
 --------------------------------------------------------------------------------
@@ -526,13 +532,14 @@ function Controller.Destroy(self)
     -- same sv. Existing section table references stay valid: sections are
     -- the SV's own tables, safe to cache.
     store.destroyed = true
-    if liveControllers[store.svName] == self then
-        liveControllers[store.svName] = nil
-    end
     local byAddon = liveControllersByAddon[store.addonName]
     if byAddon then
         for i = #byAddon, 1, -1 do
             if byAddon[i] == self then
+                -- New owns the reservation until it publishes the controller.
+                if liveControllers[store.svName] == self then
+                    liveControllers[store.svName] = nil
+                end
                 table.remove(byAddon, i)
                 break
             end
@@ -681,21 +688,80 @@ end
 local function readRawStamp(sv, pathParts)
     local node = sv
     for i = 1, #pathParts do
-        if type(node) ~= "table" then return nil end
+        if type(node) ~= "table" then return nil, i - 1, node end
         node = node[pathParts[i]]
     end
     return node
 end
 
+-- Copy just the branch that leads to the scalar default. A migration may
+-- materialize global after replacing a parent, while a refused store must
+-- leave a saved default-equal parent intact at logout.
+local function withoutStampParentDefault(defaults, pathParts, index, parentIndex)
+    local key = pathParts[index]
+    local copy = {}
+    for k, v in pairs(defaults) do
+        if k ~= key then copy[k] = v end
+    end
+    if index < parentIndex then
+        copy[key] = withoutStampParentDefault(defaults[key], pathParts, index + 1, parentIndex)
+    end
+    return copy
+end
+
+local function checkStampParents(store, pathParts)
+    local node = store.sv
+    for i = 1, #pathParts - 1 do
+        node = node[pathParts[i]]
+        if node == nil then return end
+        if type(node) ~= "table" then
+            return ("DB:New: cannot write schema stamp at '%s' because '%s' contains a %s value."
+                .. " The version stamp was not written."):format(table.concat(pathParts, "."),
+                    table.concat(pathParts, ".", 1, i), type(node))
+        end
+    end
+end
+
 local function writeStamp(sv, pathParts, value)
     local node = sv
     for i = 1, #pathParts - 1 do
-        if type(node[pathParts[i]]) ~= "table" then
-            node[pathParts[i]] = {}
+        local key = pathParts[i]
+        if node[key] == nil then
+            node[key] = {}
         end
-        node = node[pathParts[i]]
+        node = node[key]
     end
     node[pathParts[#pathParts]] = value
+end
+
+local function initializeStore(c, store, schema, schemaPath, freshSV, storedVersion)
+    local stamp = schema and (freshSV or storedVersion ~= schema.version)
+    if stamp then
+        if not freshSV then
+            local version = type(storedVersion) == "number" and storedVersion or nil
+            local ok, err = pcall(schema.migrate, c, version)
+            if not ok then
+                return "DB:New: schema.migrate raised; construction refused (a half-migrated store is never handed out): "
+                    .. tostring(err)
+            end
+            if store.destroyed then
+                return "DB:New: schema.migrate destroyed the controller during construction"
+            end
+        end
+
+        -- A migration can replace sv.global through db.sv, and materializing
+        -- would overwrite it. Defaults can also introduce a new conflict.
+        local conflict = checkStampParents(store, schemaPath)
+        if conflict then return conflict end
+        materialize(store, SECTION_GLOBAL)
+        conflict = checkStampParents(store, schemaPath)
+        if conflict then return conflict end
+    end
+
+    registerSizeWarning()
+    if stamp then
+        writeStamp(store.sv, schemaPath, schema.version)
+    end
 end
 
 function DB:New(config)
@@ -725,8 +791,9 @@ function DB:New(config)
         end
     end
 
+    local defaults = config.defaults
     local schema = config.schema
-    local schemaPath
+    local schemaPath, scalarDefaultParent
     if schema ~= nil then
         if type(schema) ~= "table" then
             refuse("DB:New: schema, when supplied, must be a table")
@@ -758,15 +825,17 @@ function DB:New(config)
         end
         -- Must not be covered by declared defaults, or the strip would
         -- delete the stamp and migrate() would rerun forever.
-        if config.defaults then
-            local node = config.defaults
-            local covered = true
+        if defaults then
+            local node = defaults
             for i = 1, #schemaPath do
-                if type(node) ~= "table" then covered = false; break end
                 node = node[schemaPath[i]]
-                if node == nil then covered = false; break end
+                if node == nil then break end
+                if i < #schemaPath and type(node) ~= "table" then
+                    scalarDefaultParent = i
+                    break
+                end
             end
-            if covered then
+            if node ~= nil and not scalarDefaultParent then
                 refuse("DB:New: schema.key '" .. schema.key
                     .. "' is covered by declared defaults; the logout strip would "
                     .. "delete the stamp whenever it equals its default. Remove the "
@@ -858,19 +927,35 @@ function DB:New(config)
     end
 
     local storedVersion
+    local initialDefaults = defaults
     if schema then
-        storedVersion = readRawStamp(existing, schemaPath)  -- nil-safe (existing may be nil)
+        local blockedAt, blockedValue
+        storedVersion, blockedAt, blockedValue = readRawStamp(existing, schemaPath)
         if type(storedVersion) == "number" and storedVersion > schema.version then
             refuse("DB:New: stored schema version " .. storedVersion
                 .. " is newer than this build's declared version " .. schema.version
                 .. " (downgrade); construction refused, SavedVariables untouched")
         end
+        -- In dev builds this raises before any store writes. Releases report
+        -- the same diagnostic and let migrate(db, nil) repair the old stamp.
+        if storedVersion ~= nil and type(storedVersion) ~= "number" then
+            F:RaiseDevError("DB:New: schema stamp at '" .. schema.key
+                .. "' is present but not a number (got a " .. type(storedVersion)
+                .. "); it bypasses the downgrade check by type and is treated as "
+                .. "unversioned -- migrate(db, nil) runs and the stamp is overwritten")
+        end
+        if scalarDefaultParent and storedVersion ~= schema.version then
+            if blockedAt and blockedAt <= scalarDefaultParent and blockedValue == nil then
+                refuse(("DB:New: cannot write schema stamp at '%s' because the default for '%s'"
+                    .. " would create a scalar parent."):format(schema.key,
+                        table.concat(schemaPath, ".", 1, scalarDefaultParent)))
+            end
+            initialDefaults = withoutStampParentDefault(defaults, schemaPath, 1, scalarDefaultParent)
+        end
     end
 
-    --==========================================================================
-    -- VALIDATION COMPLETE. Nothing above this line mutates state; nothing
-    -- below it may add a new validation.
-    --==========================================================================
+    -- Preflight is read-only. The migration can change the stamp's parent
+    -- tables, so their final shape is checked after it runs.
 
     if freshSV then
         _G[config.sv] = {}
@@ -895,7 +980,7 @@ function DB:New(config)
         addonName = config.name,
         svName = config.sv,
         sv = sv,
-        defaults = config.defaults,
+        defaults = initialDefaults,
         charKey = charKey,
         profileKey = profileKey,
         sections = {},        -- section name -> live table (the cache)
@@ -922,47 +1007,26 @@ function DB:New(config)
     controllerStore[c] = store
     liveControllers[config.sv] = c
 
-    -- Schema migrations run synchronously inside :New; by the time :New
-    -- returns, defaults are applied and migrate has already run.
-    if schema then
-        if freshSV then
-            -- Fresh SV: stamp, migrate NOT called.
-            local section = schemaPath[1]
-            materialize(store, section)  -- ensure the rooted section is live
-            writeStamp(sv, schemaPath, schema.version)
-        elseif not (type(storedVersion) == "number" and storedVersion == schema.version) then
-            -- migrate(db, nil) runs for a populated-but-unversioned save (or
-            -- a non-number stamp); the nil path must be an idempotent repair.
-            if storedVersion ~= nil and type(storedVersion) ~= "number" then
-                F:RaiseDevError("DB:New: schema stamp at '" .. schema.key
-                    .. "' is present but not a number (got a " .. type(storedVersion)
-                    .. "); it bypasses the downgrade check by type and is treated as "
-                    .. "unversioned -- migrate(db, nil) runs and the stamp is overwritten")
-            end
-            local mv = (type(storedVersion) == "number") and storedVersion or nil
-            local ok, err = pcall(schema.migrate, c, mv)
-            if not ok then
-                -- The store stays in stores: migrate may have materialized
-                -- sections that still need the logout strip.
-                store.destroyed = true
-                liveControllers[config.sv] = nil
-                refuse("DB:New: schema.migrate raised; construction "
-                    .. "refused (a half-migrated store is never handed out): "
-                    .. tostring(err))
-            end
-            local section = schemaPath[1]
-            materialize(store, section)
-            writeStamp(sv, schemaPath, schema.version)
+    -- A failed store still strips any defaults it materialized at logout.
+    -- Its provisional controller never becomes a size-warning recipient.
+    local initialized, failure = pcall(initializeStore, c, store, schema, schemaPath, freshSV, storedVersion)
+    if not initialized or failure then
+        store.destroyed = true
+        store.sizeWarningHandlers = {}
+        if liveControllers[store.svName] == c then
+            liveControllers[store.svName] = nil
         end
+        if not initialized then error(failure, 0) end
+        refuse(failure)
     end
 
-    local byAddon = liveControllersByAddon[config.name]
+    store.defaults = defaults
+    local byAddon = liveControllersByAddon[store.addonName]
     if not byAddon then
         byAddon = {}
-        liveControllersByAddon[config.name] = byAddon
+        liveControllersByAddon[store.addonName] = byAddon
     end
     byAddon[#byAddon + 1] = c
-    registerSizeWarning()
 
     return c
 end
