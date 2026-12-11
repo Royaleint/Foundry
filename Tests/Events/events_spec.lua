@@ -1792,6 +1792,33 @@ test("a controller with no usable owner label still reports a duplicate", functi
     T.raises(function() c:Register("E", fn) end, "nil owner", "is already registered by '?'")
     c._owner = 42
     T.raises(function() c:RegisterOnce("E", fn) end, "number owner", "is already registered by '?'")
+    c._owner = ""
+    T.raises(function() c:Register("E", fn) end, "empty owner", "is already registered by '?'")
+    T.raises(function() c:RegisterUnit("E", fn, "player") end, "RegisterUnit fallback",
+        "is already registered by '?'")
+    T.raises(function() c:RegisterBucket({ events = "E", interval = 0.2, handler = fn }) end,
+        "RegisterBucket fallback", "is already registered by '?'")
+end)
+
+test("a duplicate names its own controller's owner, never another controller's", function()
+    local F = T.fresh()
+    local alpha, beta = F.Events:New("OwnerAlpha"), F.Events:New("OwnerBeta")
+    local fn = function() end
+    alpha:Register("E", fn)
+    beta:Register("E", fn)
+    local function check(label, err, own, other)
+        T.truthy(tostring(err):find("already registered by '" .. own .. "'", 1, true), label .. " names " .. own)
+        T.falsy(tostring(err):find(other, 1, true), label .. " omits " .. other)
+    end
+    local bucket = function() return { events = "E", interval = 0.2, handler = fn } end
+    check("beta Register", T.raises(function() beta:Register("E", fn) end, "beta Register"),
+        "OwnerBeta", "OwnerAlpha")
+    check("alpha Register", T.raises(function() alpha:Register("E", fn) end, "alpha Register"),
+        "OwnerAlpha", "OwnerBeta")
+    check("beta RegisterBucket", T.raises(function() beta:RegisterBucket(bucket()) end, "beta bucket"),
+        "OwnerBeta", "OwnerAlpha")
+    check("alpha RegisterBucket", T.raises(function() alpha:RegisterBucket(bucket()) end, "alpha bucket"),
+        "OwnerAlpha", "OwnerBeta")
 end)
 
 return tests
