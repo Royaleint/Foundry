@@ -1768,4 +1768,30 @@ test("RegisterOnce: a throwing native register leaves no state and retry succeed
     T.truthy(c:IsRegistered("GONE_EVENT"), "retry succeeds after the throw is cleared")
 end)
 
+-- duplicate-registration messages name the controller's owner
+test("each duplicate-registration message names the owning addon", function()
+    local F = T.fresh()
+    local c = F.Events:New("QuestOwnerProbe")
+    local fn = function() end
+    c:Register("E", fn)
+    c:RegisterUnit("U", fn, "player")
+    local expected = "is already registered by 'QuestOwnerProbe'; Unregister it"
+    T.raises(function() c:Register("E", fn) end, "Register", expected)
+    T.raises(function() c:RegisterUnit("E", fn, "player") end, "RegisterUnit", expected)
+    T.raises(function() c:RegisterOnce("E", fn) end, "RegisterOnce", expected)
+    T.raises(function() c:RegisterBucket({ events = "E", interval = 0.2, handler = fn }) end,
+        "RegisterBucket", "is already registered by 'QuestOwnerProbe'; Unregister it (or Cancel its bucket) first")
+end)
+
+test("a controller with no usable owner label still reports a duplicate", function()
+    local F = T.fresh()
+    local c = F.Events:New("Gone")
+    local fn = function() end
+    c:Register("E", fn)
+    c._owner = nil
+    T.raises(function() c:Register("E", fn) end, "nil owner", "is already registered by '?'")
+    c._owner = 42
+    T.raises(function() c:RegisterOnce("E", fn) end, "number owner", "is already registered by '?'")
+end)
+
 return tests
