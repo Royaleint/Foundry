@@ -832,10 +832,16 @@ local function initializeStore(c, store, schema, schemaPath, freshSV, storedVers
             end
         end
 
-        -- A migration can replace sv.global through db.sv, and materializing
-        -- would overwrite it. Defaults can also introduce a new conflict.
+        -- Validate the saved table before materialize could replace a scalar.
         local conflict = checkStampParents(store, schemaPath)
         if conflict then return conflict end
+
+        -- A replacement needs fresh defaults even if the old table was read.
+        local cachedGlobal = store.sections[SECTION_GLOBAL]
+        if cachedGlobal and not rawequal(cachedGlobal, store.sv.global) then
+            store.sections[SECTION_GLOBAL] = nil
+            store.materialized[SECTION_GLOBAL] = nil
+        end
         if deferred then
             restoreStampParentDefault(store, schemaPath, deferred)
         end
