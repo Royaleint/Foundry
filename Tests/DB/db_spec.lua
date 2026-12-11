@@ -1397,10 +1397,125 @@ test("schema-steps: a scalar default cannot obstruct an explicit legacy repair",
     T.eq(_G.TestDB.global.sibling, nil, "unrelated default stripped")
 end)
 
+for _, build in ipairs({ "@project-version@", "1.0.118" }) do
+    for _, action in ipairs({ "replace", "clear", "raw-only", "unchanged" }) do
+        test("schema-steps: " .. action .. " keeps global writes attached in " .. build, function()
+            local F = freshLoaded(build)
+            local equal = { __eq = function() return true end }
+            local original = setmetatable({ value = 5, metadata = "old", obsolete = true }, equal)
+            _G.TestDB = { global = original }
+            local defaults = { global = { visible = true, metadata = { enabled = true, limit = 3 } } }
+            local calls, replacement = 0, nil
+            local schema = { version = 2, key = "global.metadata.version", migrate = function(c)
+                calls = calls + 1
+                local old = action == "raw-only" and c.sv.global or c.global
+                if action == "unchanged" then
+                    old.metadata = {}
+                    old.visible = nil -- Reapplying ordinary defaults would undo this edit.
+                    replacement = old
+                elseif action ~= "clear" then
+                    replacement = setmetatable({ value = old.value, metadata = { legacy = old.metadata, limit = 7 } }, equal)
+                end
+                c.sv.global = replacement
+            end }
+            local opts = { schema = schema, defaults = defaults }
+            local db = newHS(F, opts)
+            T.truthy(rawequal(db.global, db.sv.global), "controller serves the saved table")
+            if replacement then T.truthy(rawequal(db.global, replacement), "migration table retained") end
+            if action == "unchanged" then
+                T.eq(db.global.visible, nil, "ordinary defaults not repeated")
+            else
+                T.eq(db.global.obsolete, nil, "no stale merge")
+                T.eq(db.global.visible, true, "ordinary default applied")
+            end
+            T.eq(db.global.metadata.enabled, true, "deferred default applied")
+            if action == "clear" then
+                T.eq(db.global.value, nil, "cleared value stays absent")
+            elseif action ~= "unchanged" then
+                T.eq(db.global.value, 5, "copied value")
+                T.eq(db.global.metadata.legacy, "old", "conversion retained")
+                T.eq(db.global.metadata.limit, 7, "override retained")
+            end
+            db.global.value = 9
+            T.eq(_G.TestDB.global.value, 9, "write reaches saved table before logout")
+            fireLogout()
+            local saved = deepCopy(_G.TestDB)
+            T.eq(saved.global.value, 9, "write survives logout")
+            T.eq(saved.global.visible, nil, "ordinary default stripped")
+            T.eq(saved.global.metadata.enabled, nil, "deferred default stripped")
+            T.eq(saved.global.metadata.version, 2, "version survives logout")
+            F = freshLoaded(build)
+            _G.TestDB = saved
+            local reopened = newHS(F, opts)
+            T.eq(reopened.global.value, 9, "write survives reload")
+            T.eq(calls, 1, "migration runs only once")
+        end)
+    end
+
+    for _, action in ipairs({ "replace", "clear" }) do
+        test("schema-steps: " .. action .. " excludes scalar stamp-parent default in " .. build, function()
+            local F = freshLoaded(build)
+            _G.TestDB = { global = { value = 5 } }
+            local schema = { version = 2, key = "global.metadata.version", migrate = function(c)
+                local value = c.global.value
+                if action == "clear" then c.sv.global = nil else c.sv.global = { value = value } end
+            end }
+            local db = newHS(F, { schema = schema, defaults = { global = { metadata = "legacy" } } })
+            T.truthy(rawequal(db.global, db.sv.global), "replacement is live")
+            T.eq(db.global.metadata.version, 2, "scalar default cannot block stamping")
+        end)
+    end
+
+    test("schema-steps: replacement mismatch is handled once in " .. build, function()
+        local F = freshLoaded(build)
+        _G.TestDB = { global = { metadata = "legacy" } }
+        local defaults = { global = { metadata = { child = { enabled = true } } } }
+        local schema = { version = 2, key = "global.metadata.version", migrate = function(c)
+            T.eq(c.global.metadata, "legacy", "legacy parent readable")
+            c.sv.global = { metadata = { child = "preserve" } }
+        end }
+        local opts = { schema = schema, defaults = defaults }
+        if F.IS_DEV_BUILD then
+            T.raises(function() newHS(F, opts) end, "mismatch during rebind", "global.metadata.child")
+            T.eq(_G.TestDB.global.metadata.version, nil, "failed rebind not stamped")
+            T.eq(_G.TestDB.global.metadata.child, "preserve", "failed rebind preserves scalar")
+            schema.migrate = function(c) c.sv.global.metadata.child = {} end
+        end
+        local db = newHS(F, opts)
+        T.eq(db.global.metadata.version, 2, "successful construction stamped")
+        if F.IS_DEV_BUILD then
+            T.eq(db.global.metadata.child.enabled, true, "same-slot retry restores defaults")
+        else
+            T.eq(db.global.metadata.child, "preserve", "mismatched value preserved")
+            local count = 0
+            for _, line in ipairs(T.output) do
+                if line:find("global.metadata.child", 1, true) then count = count + 1 end
+            end
+            T.eq(count, 1, "deferred defaults applied once")
+        end
+    end)
+
+    test("schema-steps: failed replacement leaves a retryable save in " .. build, function()
+        local F = freshLoaded(build)
+        _G.TestDB = { global = { value = 5 } }
+        local schema = { version = 2, key = "global.metadata.version", migrate = function(c)
+            c.sv.global = { value = c.global.value + 1 }
+            error("conversion failed")
+        end }
+        T.raises(function() newHS(F, { schema = schema }) end, "conversion failure", "conversion failed")
+        assertDeepEqual(_G.TestDB.global, { value = 6 }, "mutation retained without stamp")
+        schema.migrate = noop
+        local db = newHS(F, { schema = schema })
+        T.eq(db.global.value, 6, "retry sees replacement")
+        T.eq(db.global.metadata.version, 2, "retry stamped")
+    end)
+end
+
 test("schema-steps: migration may replace the raw global section with a scalar", function()
     local F = freshLoaded()
     _G.TestDB = { global = {} }
     local schema = { version = 1, key = "global.metadata.version", migrate = function(db)
+        T.truthy(db.global, "cache the old table before replacement")
         db.sv.global = "written by migration"
     end }
     T.raises(function() newHS(F, { schema = schema }) end, "root conflict", "global")
