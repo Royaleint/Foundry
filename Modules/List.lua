@@ -10,7 +10,7 @@ if not F then
         .. "to have loaded first; _G.Foundry_1_0 is missing.", 0)
 end
 
-local BUILD = 4
+local BUILD = 5
 local API_VERSION = 1
 
 -- An older List already serving is upgraded in place when this copy is newer

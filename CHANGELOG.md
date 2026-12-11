@@ -2,6 +2,15 @@
 
 All notable changes to Foundry-1.0 are recorded here.
 
+## [1.0.118] - 2026-12-10
+
+### Fixed
+- Foundry now preserves an existing setting when it blocks the path to a database version number. An addon can convert the setting during migration and use the new defaults immediately.
+- If database setup fails, the addon can retry in the same session.
+
+### Changed
+- When an addon registers the same event twice on one controller, the error message now includes the name the addon supplied for that controller. If no usable name is available, the message shows a question mark.
+
 ## [1.0.117] - 2026-12-01
 
 ### Fixed
