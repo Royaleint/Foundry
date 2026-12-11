@@ -1426,7 +1426,13 @@ test("a newer DB taking over from inside an older db's migration leaves that db 
                 defaults = { global = { d = 1 }, profile = { a = 1 } },
                 schema = { version = 2, key = "global.version", migrate = function(c, from)
                     migrations = migrations + 1
+                    if kind == "current" then c.profile.old = true end
                     errors = loadEach({ build = INCOMING_BUILD, addonName = "IncomingHost", version = incomingVersion(mode) })
+                    if kind == "current" then
+                        c.sv.profiles.Default = {}
+                        c.profile.changed = true
+                        T.eq(c.sv.profiles.Default.changed, true, who .. "migration write reaches replacement after takeover")
+                    end
                     c.global.migratedFrom = from
                 end },
             })
