@@ -123,6 +123,14 @@ local function isEventValid(event)
     return not eventUtils or not eventUtils.IsEventValid or eventUtils.IsEventValid(event)
 end
 
+-- Names the controller's owner in a duplicate-registration message. A
+-- controller from an older copy may lack the label or hold a non-string.
+local function ownerText(c)
+    local owner = c._owner
+    if type(owner) == "string" and owner ~= "" then return owner end
+    return "?"
+end
+
 -- Registers a frame event; handler(event, ...) fires on each occurrence.
 -- Refuses a duplicate registration for the same event.
 function Controller:Register(event, handler)
@@ -141,7 +149,8 @@ function Controller:Register(event, handler)
     end
     if self._handlers[event] then
         F:RaiseDevError("Events:Register: event '" .. event
-            .. "' is already registered; Unregister it first to replace the handler")
+            .. "' is already registered by '" .. ownerText(self)
+            .. "'; Unregister it first to replace the handler")
         return
     end
     if not isEventValid(event) then
@@ -181,7 +190,8 @@ function Controller:RegisterUnit(event, handler, unit1, unit2)
     end
     if self._handlers[event] then
         F:RaiseDevError("Events:RegisterUnit: event '" .. event
-            .. "' is already registered; Unregister it first to replace the handler")
+            .. "' is already registered by '" .. ownerText(self)
+            .. "'; Unregister it first to replace the handler")
         return
     end
     if not isEventValid(event) then
@@ -225,7 +235,8 @@ function Controller:RegisterOnce(event, handler)
     end
     if self._handlers[event] then
         F:RaiseDevError("Events:RegisterOnce: event '" .. event
-            .. "' is already registered; Unregister it first to replace the handler")
+            .. "' is already registered by '" .. ownerText(self)
+            .. "'; Unregister it first to replace the handler")
         return
     end
     if not isEventValid(event) then
@@ -404,7 +415,8 @@ function Controller:RegisterBucket(spec)
     for i = 1, #list do
         if self._handlers[list[i]] then
             F:RaiseDevError("Events:RegisterBucket: event '" .. list[i]
-                .. "' is already registered; Unregister it (or Cancel its bucket) first")
+                .. "' is already registered by '" .. ownerText(self)
+                .. "'; Unregister it (or Cancel its bucket) first")
             return
         end
     end
