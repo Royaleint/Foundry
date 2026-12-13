@@ -62,6 +62,7 @@ if not ACE then
             .. "(it must name a folder holding AceDB-3.0/, LibStub/, CallbackHandler-1.0/). "
             .. "The dual-library parity proof did NOT run.\n")
     end)
+    tests.skipped = true -- takeover mode expects no takeover from a skipped suite
     return tests
 end
 

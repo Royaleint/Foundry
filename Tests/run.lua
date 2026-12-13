@@ -855,8 +855,17 @@ T.TAKEOVER_EXEMPT = {
 
 -- In takeover mode, why a suite fails on its load counts, or nil: a suite
 -- with no takeover fails unless it is exempt, and an exempt suite that makes
--- a takeover fails too.
-function T.takeoverVerdict(label, counts)
+-- a takeover fails too. A suite whose optional dependency is absent sets
+-- `skipped` on its cases list; it passes only if it loaded no library at all,
+-- so a suite that really ran cannot use the mark to hide a missing takeover.
+function T.takeoverVerdict(label, counts, skipped)
+    if skipped then
+        local loads = counts.takeovers + counts.plain
+        if loads > 0 then
+            return "takeover mode: the suite is marked skipped but loaded the library " .. loads .. " times"
+        end
+        return nil
+    end
     local exempt = T.TAKEOVER_EXEMPT[label] ~= nil
     if counts.takeovers == 0 and not exempt then
         return "takeover mode: the suite made no takeover and is not listed as exempt"
@@ -924,7 +933,8 @@ for _, suite in ipairs(suites) do
     local loads = ""
     if T.TAKEOVER then
         loads = string.format("; %d takeovers, %d plain loads", T.loadCounts.takeovers, T.loadCounts.plain)
-        local verdict = T.takeoverVerdict(suite.label, T.loadCounts)
+        if suite.cases.skipped then loads = loads .. "; skipped" end
+        local verdict = T.takeoverVerdict(suite.label, T.loadCounts, suite.cases.skipped)
         if verdict then
             failed = failed + 1
             failures[#failures + 1] = verdict
