@@ -2931,4 +2931,22 @@ test("a snapshot allows the appended record entry when told to, and nothing else
     T.truthy(mentions(rewritten, "extra: added"), "another change is still reported")
 end)
 
+--------------------------------------------------------------------------------
+-- The takeover run's verdict on a whole suite
+--------------------------------------------------------------------------------
+
+test("the takeover verdict accepts a skipped suite only when it loaded nothing", function()
+    local function verdict(takeovers, plain, skipped, label)
+        return T.takeoverVerdict(label or "Foundry.Example", { takeovers = takeovers, plain = plain }, skipped)
+    end
+    T.eq(verdict(0, 0, true), nil, "skipped, nothing loaded")
+    T.truthy(verdict(1, 0, true), "skipped but took over")
+    T.truthy(verdict(0, 1, true), "skipped but loaded plainly")
+    T.truthy(verdict(0, 0), "no takeover and no skip still fails")
+    T.truthy(verdict(0, 3), "only plain loads still fails")
+    T.eq(verdict(2, 0), nil, "a suite that took over")
+    T.eq(verdict(0, 0, nil, "Foundry.Packaging"), nil, "an exempt suite")
+    T.truthy(verdict(1, 0, nil, "Foundry.Packaging"), "an exempt suite that took over")
+end)
+
 return tests
