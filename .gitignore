@@ -24,6 +24,7 @@ Foundry_Dev/
 
 # Local agent instructions.
 /AGENTS.md
+/CLAUDE.md
 
 # Claude Code session state and local commands (never tracked here).
 .claude/
