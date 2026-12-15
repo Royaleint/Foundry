@@ -807,6 +807,16 @@ local function restoreStampParentDefault(store, pathParts, deferred)
     end
 end
 
+-- A migration may replace or clear a saved entry after reading it. Only
+-- refresh sections it already opened, and never reapply defaults in place.
+local function refreshKeyedSection(store, section, bucket, key)
+    local cached = store.sections[section]
+    if store.destroyed or not cached or (type(bucket) == "table" and rawequal(cached, bucket[key])) then return end
+    store.sections[section] = nil
+    store.materialized[section] = nil
+    I.materialize(store, section)
+end
+
 local function initializeStore(c, store, schema, schemaPath, freshSV, storedVersion, stampDiagnostic)
     if stampDiagnostic then
         F:RaiseDevError(stampDiagnostic)
@@ -822,7 +832,24 @@ local function initializeStore(c, store, schema, schemaPath, freshSV, storedVers
         if not freshSV then
             deferred = deferStampParentDefault(store, schemaPath)
             local version = type(storedVersion) == "number" and storedVersion or nil
+            -- A write through c.profile or c.char can follow a raw replacement
+            -- inside migrate. Keep the checks off ordinary reads, and forward
+            -- through the serving methods if another copy takes over mid-call.
+            setmetatable(c, {
+                __index = function(self, key)
+                    if key == SECTION_PROFILE then
+                        refreshKeyedSection(store, key, store.sv.profiles, store.profileKey)
+                    elseif key == SECTION_CHAR then
+                        refreshKeyedSection(store, key, store.sv.char, store.charKey)
+                    end
+                    return controllerMeta.__index(self, key)
+                end,
+                __newindex = function(self, key, value)
+                    controllerMeta.__newindex(self, key, value)
+                end,
+            })
             local ok, err = pcall(schema.migrate, c, version)
+            setmetatable(c, controllerMeta)
             if not ok then
                 return "DB:New: schema.migrate raised; construction refused (a half-migrated store is never handed out): "
                     .. tostring(err)
@@ -846,6 +873,9 @@ local function initializeStore(c, store, schema, schemaPath, freshSV, storedVers
             restoreStampParentDefault(store, schemaPath, deferred)
         end
         materialize(store, SECTION_GLOBAL)
+        -- Catch replacements the migration never read back before stamping.
+        refreshKeyedSection(store, SECTION_PROFILE, store.sv.profiles, store.profileKey)
+        refreshKeyedSection(store, SECTION_CHAR, store.sv.char, store.charKey)
         conflict = checkStampParents(store, schemaPath)
         if conflict then return conflict end
         local parent = ensureStampParents(store.sv, schemaPath, #schemaPath - 1)

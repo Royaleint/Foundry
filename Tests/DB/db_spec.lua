@@ -1495,17 +1495,161 @@ for _, build in ipairs({ "@project-version@", "1.0.118" }) do
         end
     end)
 
+    for _, action in ipairs({ "replace", "clear" }) do
+        for _, target in ipairs({ "profile", "char", "both" }) do
+            for _, timing in ipairs({ "during migration", "after New" }) do
+                test("schema-steps: " .. action .. " " .. target .. " then write " .. timing .. " in " .. build, function()
+                    local F = freshLoaded(build)
+                    local equal = { __eq = function() return true end }
+                    local sv = {
+                        profileKeys = { [CHARKEY] = "Raid" },
+                        profiles = { Default = { keep = 1 } }, char = { Other = { keep = 2 } },
+                    }
+                    _G.TestDB = sv
+                    local defaults = { profile = { visible = true }, char = { visible = true } }
+                    local calls, replacements = 0, {}
+                    local schema = { version = 2, key = "global.version", migrate = function(c)
+                        calls = calls + 1
+                        local function change(section, bucket, key, value)
+                            if target ~= "both" and target ~= section then return end
+                            setmetatable(c[section], equal).obsolete = true
+                            if action == "replace" then
+                                replacements[section] = setmetatable({ value = value }, equal)
+                            end
+                            bucket[key] = replacements[section]
+                        end
+                        change("profile", sv.profiles, "Raid", 6)
+                        change("char", sv.char, CHARKEY, 7)
+                        if timing == "during migration" then
+                            if target ~= "char" then c.profile.written = 9 end
+                            if target ~= "profile" then c.char.written = 9 end
+                        end
+                    end }
+                    local opts = { schema = schema, defaults = defaults }
+                    local db = newHS(F, opts)
+                    local function check(section, raw, value)
+                        if target ~= "both" and target ~= section then
+                            T.eq(raw, nil, "unread entry stays absent")
+                            T.eq(db:GetNativeHandles().materialized[section], nil, "unread section remains lazy")
+                            return
+                        end
+                        T.truthy(raw and raw.visible, "defaults restored before first post-New read")
+                        if action == "replace" then T.truthy(rawequal(raw, replacements[section]), "replacement retained") end
+                        T.eq(raw.value, action == "replace" and value or nil, "migration value")
+                        T.eq(raw.obsolete, nil, "detached data stayed discarded")
+                        if timing == "after New" then db[section].written = 9 end
+                        T.eq(raw.written, 9, "write reached saved entry")
+                        T.truthy(rawequal(db[section], raw), "controller serves saved entry")
+                    end
+                    check("profile", sv.profiles.Raid, 6)
+                    check("char", sv.char[CHARKEY], 7)
+                    fireLogout()
+                    assertDeepEqual(sv.profiles.Default, { keep = 1 }, "inactive profile")
+                    assertDeepEqual(sv.char.Other, { keep = 2 }, "inactive character")
+                    local saved = deepCopy(sv)
+                    F = freshLoaded(build)
+                    _G.TestDB = saved
+                    local reopened = newHS(F, opts)
+                    local function verify(section, entry)
+                        if target ~= "both" and target ~= section then return end
+                        T.eq(entry.visible, nil, "default stripped at logout")
+                        T.eq(reopened[section].written, 9, "write survived reopening")
+                    end
+                    verify("profile", saved.profiles.Raid)
+                    verify("char", saved.char[CHARKEY])
+                    T.eq(calls, 1, "migration ran once")
+                end)
+            end
+        end
+    end
+
+    test("schema-steps: unchanged keyed tables keep migration edits in " .. build, function()
+        local F = freshLoaded(build)
+        _G.TestDB = { global = {} }
+        local defaults = { profile = { visible = true }, char = { visible = true } }
+        local schema = { version = 2, key = "global.version", migrate = function(c)
+            c.profile.visible, c.char.visible = nil, nil
+        end }
+        local db = newHS(F, { schema = schema, defaults = defaults })
+        T.eq(db.profile.visible, nil, "profile defaults not repeated")
+        T.eq(db.char.visible, nil, "character defaults not repeated")
+    end)
+
+    for _, section in ipairs({ "profile", "char" }) do
+        test("schema-steps: " .. section .. " replacement mismatch before stamping in " .. build, function()
+            local F = freshLoaded(build)
+            _G.TestDB = { global = { version = 1 } }
+            local defaults = { [section] = { child = { enabled = true } } }
+            local replacement = { child = "preserve" }
+            local schema = { version = 2, key = "global.version", migrate = function(c)
+                c[section].old = true
+                if section == "profile" then c.sv.profiles.Default = replacement else c.sv.char[CHARKEY] = replacement end
+            end }
+            local opts = { schema = schema, defaults = defaults }
+            if F.IS_DEV_BUILD then
+                T.raises(function() newHS(F, opts) end, "rebind failed", section .. ".child")
+                T.eq(_G.TestDB.global.version, 1, "failed rebind not stamped")
+                T.eq(replacement.child, "preserve", "mismatch preserved")
+                schema.migrate = function() replacement.child = {} end
+            end
+            local db = newHS(F, opts)
+            T.eq(db.global.version, 2, "successful construction stamped")
+            if F.IS_DEV_BUILD then
+                T.eq(db[section].child.enabled, true, "same-slot retry restored defaults")
+            else
+                T.eq(db[section].child, "preserve", "release preserves mismatched value")
+                T.eq(#T.output, 1, "one mismatch warning")
+            end
+        end)
+    end
+
+    test("schema-steps: destroyed migration reads leave replacements untouched in " .. build, function()
+        local F = freshLoaded(build)
+        _G.TestDB = { global = { version = 1 } }
+        local replacement = {}
+        local schema = { version = 2, key = "global.version", migrate = function(c)
+            c.profile.old = true
+            c.sv.profiles.Default = replacement
+            c:Destroy()
+            T.raises(function() return c.profile end, "read after Destroy", "destroyed controller")
+        end }
+        local opts = { schema = schema, defaults = { profile = { visible = true } } }
+        T.raises(function() newHS(F, opts) end, "destroyed migration", "destroyed the controller")
+        assertDeepEqual(replacement, {}, "refused read did not apply defaults")
+    end)
+
+    for _, action in ipairs({ "replace", "clear" }) do
+        test("schema-steps: " .. action .. " whole keyed buckets in " .. build, function()
+            local F = freshLoaded(build)
+            _G.TestDB = { global = { version = 1 } }
+            local schema = { version = 2, key = "global.version", migrate = function(c)
+                c.profile.old, c.char.old = true, true
+                c.sv.profiles = action == "replace" and { Default = { value = 6 } } or nil
+                c.sv.char = action == "replace" and { [CHARKEY] = { value = 7 } } or nil
+                c.profile.written = 9
+            end }
+            local db = newHS(F, { schema = schema })
+            db.char.written = 9
+            assertDeepEqual(db.sv.profiles.Default, { written = 9, value = action == "replace" and 6 or nil }, "profile")
+            assertDeepEqual(db.sv.char[CHARKEY], { written = 9, value = action == "replace" and 7 or nil }, "character")
+        end)
+    end
+
     test("schema-steps: failed replacement leaves a retryable save in " .. build, function()
         local F = freshLoaded(build)
+        local normal, failed = getmetatable(newHS(F, { sv = "NormalDB" })), nil
         _G.TestDB = { global = { value = 5 } }
         local schema = { version = 2, key = "global.metadata.version", migrate = function(c)
+            failed = c
             c.sv.global = { value = c.global.value + 1 }
             error("conversion failed")
         end }
         T.raises(function() newHS(F, { schema = schema }) end, "conversion failure", "conversion failed")
+        T.truthy(rawequal(getmetatable(failed), normal), "normal controller metatable restored after error")
         assertDeepEqual(_G.TestDB.global, { value = 6 }, "mutation retained without stamp")
         schema.migrate = noop
         local db = newHS(F, { schema = schema })
+        T.truthy(rawequal(getmetatable(db), normal), "normal controller metatable restored after success")
         T.eq(db.global.value, 6, "retry sees replacement")
         T.eq(db.global.metadata.version, 2, "retry stamped")
     end)
