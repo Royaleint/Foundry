@@ -2,6 +2,11 @@
 
 All notable changes to Foundry-1.0 are recorded here.
 
+## [1.0.119] - 2026-12-17
+
+### Fixed
+- If an addon's migration replaces or clears its saved global table, or the saved table for its active profile or character, `db.global`, `db.profile` and `db.char` now point at the new table. Before, changes made afterwards looked saved but reverted at logout. A local variable your migration kept for the old table still points at the old one, so read `db.global`, `db.profile` or `db.char` again after replacing it.
+
 ## [1.0.118] - 2026-12-10
 
 ### Fixed
