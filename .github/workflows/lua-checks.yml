@@ -1,0 +1,63 @@
+name: Lua checks
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+    inputs:
+      check-externals:
+        description: Also compile the tree with libraries fetched from .pkgmeta
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  lua:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.check-externals && '0' || '1' }}
+
+      - name: Install Lua 5.1 and Luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.1 lua-check
+
+      - name: Compile each Lua file with Lua 5.1
+        shell: bash
+        run: |
+          # Test fixtures can be deliberately invalid.
+          git ls-files -z -- ':(icase)*.lua' ':(exclude,icase,glob)tests/**/fixtures/**' > "$RUNNER_TEMP/lua-files"
+          mapfile -d '' -t files < "$RUNNER_TEMP/lua-files"
+          if (( ${#files[@]} == 0 )); then
+            echo 'No Lua files found' >&2
+            exit 1
+          fi
+          failed=0
+          for file in "${files[@]}"; do
+            luac5.1 -p "./$file" || failed=1
+          done
+          if (( failed )); then exit 1; fi
+          echo "Compiled ${#files[@]} Lua files"
+
+      - name: Lint with the project configuration
+        run: luacheck . --no-color
+
+      - name: Fetch the external libraries without publishing
+        if: inputs.check-externals
+        uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2
+        with:
+          args: -d -z -l
+
+      - name: Compile the assembled addon with Lua 5.1
+        if: inputs.check-externals
+        shell: bash
+        run: |
+          find .release -type f -iname '*.lua' -print0 > "$RUNNER_TEMP/assembled-files"
+          test -s "$RUNNER_TEMP/assembled-files" || { echo 'No assembled Lua files found' >&2; exit 1; }
+          xargs -0 -n 1 luac5.1 -p < "$RUNNER_TEMP/assembled-files"
