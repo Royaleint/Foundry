@@ -85,7 +85,7 @@ test("a later copy appends exactly one entry with the right fields", function()
     T.eq(entry.version, "1.0.201", "version")
     T.eq(entry.apiVersion, F.API_VERSION, "api version")
     T.eq(entry.unit, "core", "unit")
-    T.eq(entry.outcome, "not used", "outcome")
+    T.eq(entry.outcome, "not newer", "outcome")
     T.eq(entry.build, T.libraryBuild(), "build is the loading copy's own number")
     T.eq(F.SOURCE, "HostA", "the serving copy is unchanged")
 end)
@@ -109,8 +109,8 @@ test("a development build of a later copy is recorded and a release serving copy
     T.eq(#F._state.copies, 1, "recorded before the message")
     T.eq(F._state.copies[1].source, "HostB", "the later copy")
     T.eq(#errors, 0, "a release serving copy prints the message instead of raising")
-    T.eq(F._state.copies[1].outcome, "not used", "outcome")
-    T.outputContains("an enabled Foundry-1.0 DevBuild was suppressed", "the existing message still appears")
+    T.eq(F._state.copies[1].outcome, "not newer", "outcome")
+    T.outputContains("an enabled Foundry DevBuild was suppressed", "the existing message still appears")
 end)
 
 -- The current Foundry.lua with another API version, loaded as a later copy.
@@ -130,7 +130,7 @@ test("a dev serving copy raises the redundant copy message for another API versi
     local F = _G.Foundry_1_0
     local ok, err = loadOtherApi("HostB")
     T.falsy(ok, "the message raises in a dev serving copy")
-    T.truthy(tostring(err):find("a redundant embedded Foundry-1.0 copy was suppressed", 1, true), "existing message: " .. tostring(err))
+    T.truthy(tostring(err):find("a redundant embedded Foundry copy was suppressed", 1, true), "existing message: " .. tostring(err))
     T.eq(#F._state.copies, 1, "recorded before the raise")
     T.eq(F._state.copies[1].source, "HostB", "source")
     T.eq(F._state.copies[1].apiVersion, 8, "api version of the later copy")
@@ -182,14 +182,14 @@ end)
 test("the missing module error keeps its leading text and names the serving copy", function()
     local F = releaseStack({ { name = "HostA", version = "1.0.200" }, { name = "HostB", version = "1.0.201" } })
     local err = T.raises(function() F:RequireModule("Nope") end, "missing module")
-    T.truthy(err:find("Foundry-1.0: required module 'Nope' is not present in this build.", 1, true), "old leading text: " .. err)
+    T.truthy(err:find("Foundry: required module 'Nope' is not present in this build.", 1, true), "old leading text: " .. err)
     T.truthy(err:find("HostA", 1, true), "serving source: " .. err)
     T.truthy(err:find("1.0.200", 1, true), "serving version: " .. err)
     T.truthy(err:find("API version " .. F.API_VERSION, 1, true), "serving api version: " .. err)
     T.falsy(err:find("HostB", 1, true), "not the copy that stood down")
     T.truthy(err:find("copies_record_spec.lua", 1, true), "the location is still the caller: " .. err)
-    T.eq(err:match("(Foundry%-1%.0: required.*)$"),
-        "Foundry-1.0: required module 'Nope' is not present in this build. Active copy: HostA, version 1.0.200, API version 7.",
+    T.eq(err:match("(Foundry: required.*)$"),
+        "Foundry: required module 'Nope' is not present in this build. Active copy: HostA, version 1.0.200, API version 7.",
         "exact text")
 end)
 
@@ -216,8 +216,8 @@ test("the command lists a copy that stood down", function()
     T.eq(table.concat(run("copies"), "\n"), table.concat({
         "Foundry: active copy: HostA, version 1.0.200, API version 7",
         "Foundry: every module comes from the active copy",
-        "Foundry: not used: HostB, version 1.0.201, API version 7",
-        "Foundry: not used: HostC, version 1.0.202, API version 7",
+        "Foundry: not newer: HostB, version 1.0.201, API version 7",
+        "Foundry: not newer: HostC, version 1.0.202, API version 7",
     }, "\n"), "output")
 end)
 
@@ -232,7 +232,7 @@ test("the command lists modules filled in from another copy", function()
         "Foundry: active copy: HostA, version 1.0.200, API version 7",
         "Foundry: Menu comes from HostB",
         "Foundry: Window comes from HostB",
-        "Foundry: not used: HostB, version 1.0.201, API version 7",
+        "Foundry: not newer: HostB, version 1.0.201, API version 7",
     }, "\n"), "output")
 end)
 

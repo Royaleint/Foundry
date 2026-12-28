@@ -614,7 +614,7 @@ test("after build 2 has taken over, a copy at build 2 or build 1 changes nothing
         local changes = SN.diff(before, SN.take(F), { copies = 1 })
         T.eq(#changes, 0, "build " .. build .. ": changes:\n    " .. table.concat(changes, "\n    "))
         expectBuilds(F, allAt(2), "build " .. build .. ": ")
-        T.eq(F._state.copies[#F._state.copies].outcome, "not used", "build " .. build .. ": the core records it as not used")
+        T.eq(F._state.copies[#F._state.copies].outcome, "not newer", "build " .. build .. ": the core records it as not newer")
     end
 end)
 

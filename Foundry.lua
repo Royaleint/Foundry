@@ -49,12 +49,12 @@ if existing then
     local build = rawget(existing, "_build")
     local api = rawget(existing, "API_VERSION")
     if layout == nil then
-        outcome = "not used"
+        outcome = "not newer"
     elseif layout ~= 1 then
         outcome = "layout"
     elseif build ~= nil and (type(build) ~= "number" or build ~= math.floor(build)
         or build < 1 or build == math.huge or BUILD <= build) then
-        outcome = "not used"
+        outcome = "not newer"
     elseif type(api) ~= "number" or api > API_VERSION then
         outcome = "refused: api version"
     elseif type(IsLoggedIn) ~= "function" or IsLoggedIn() then
@@ -85,16 +85,16 @@ if outcome then
             unit = "core", outcome = outcome,
         }
     end
-    if outcome == "not used" then
+    if outcome == "not newer" then
         -- Suppression rests on the API_VERSION check only -- the load token is
         -- always unequal across loads, so it filters nothing.
         if isDevBuild and not existing.IS_DEV_BUILD then
-            existing:RaiseDevError("an enabled Foundry-1.0 DevBuild was suppressed; "
+            existing:RaiseDevError("an enabled Foundry DevBuild was suppressed; "
                 .. "the first-loaded release copy (version " .. tostring(existing.VERSION)
                 .. ") is serving and this DevBuild loaded nothing")
         elseif existing.IS_DEV_BUILD and existing._LOAD_TOKEN ~= LOAD_TOKEN
             and existing.API_VERSION ~= API_VERSION then
-            existing:RaiseDevError("a redundant embedded Foundry-1.0 copy was suppressed; "
+            existing:RaiseDevError("a redundant embedded Foundry copy was suppressed; "
                 .. "the first-loaded copy (API_VERSION " .. tostring(existing.API_VERSION)
                 .. ") is serving and this copy (API_VERSION " .. tostring(API_VERSION)
                 .. ") loaded nothing")
@@ -118,7 +118,7 @@ end
 -- Dev builds raise; release builds print and return, so callers must still
 -- handle the failure path themselves.
 function F:RaiseDevError(message)
-    message = "Foundry-1.0: " .. tostring(message)
+    message = "Foundry: " .. tostring(message)
     if self.IS_DEV_BUILD then
         error(message, 2)
     else
@@ -149,7 +149,7 @@ end
 function F:RequireModule(name, minApiVersion)
     local module = F._state.modules[name]
     if not module then
-        error("Foundry-1.0: required module '" .. tostring(name)
+        error("Foundry: required module '" .. tostring(name)
             .. "' is not present in this build. Active copy: " .. tostring(F.SOURCE)
             .. ", version " .. tostring(F.VERSION) .. ", API version "
             .. tostring(F.API_VERSION) .. ".", 2)
@@ -157,7 +157,7 @@ function F:RequireModule(name, minApiVersion)
     if minApiVersion ~= nil then
         local level = module.API_VERSION or 0
         if level < minApiVersion then
-            error(("Foundry-1.0: module '%s' is API version %d, but the caller requires at least %d.")
+            error(("Foundry: module '%s' is API version %d, but the caller requires at least %d.")
                 :format(name, level, minApiVersion), 2)
         end
     end

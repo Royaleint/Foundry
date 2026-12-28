@@ -4,7 +4,8 @@
 -- Each case runs the same call on the pinned release copy and on the current
 -- code, in dev mode, and compares the message. The directory in front of
 -- Modules/ or Foundry.lua and the line numbers are removed first: a moved
--- function may change its line, never its file or its text.
+-- function may change its line, never its file or its text. The one wording
+-- change since that release, the library's name, is applied to the pinned message.
 --
 -- Two kinds of case:
 --   caller  the error is raised at a level that names the code calling the
@@ -335,7 +336,7 @@ for _, c in ipairs(CASES) do
             T.eq(count, 1, "the trailing text is present once")
             current = stripped
         end
-        T.eq(surfaces.normalise(current), surfaces.normalise(pinned), "message and file")
+        T.eq(surfaces.normalise(current), T.currentWording(surfaces.normalise(pinned)), "message and file")
         if c.kind == "caller" then
             T.truthy(current:find(THIS_FILE, 1, true), "the location names the caller: " .. current)
             T.truthy(pinned:find(THIS_FILE, 1, true), "the release's location names the caller: " .. pinned)

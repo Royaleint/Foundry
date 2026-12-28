@@ -59,9 +59,10 @@ local function deepEqual(a, b, path)
 end
 
 -- Error text without the directory of the file and without line numbers, so
--- the pinned copy's path and the current path compare equal.
+-- the pinned copy's path and the current path compare equal, and with the
+-- library named the way it is now.
 local function normalise(msg)
-    msg = tostring(msg)
+    msg = T.currentWording(msg)
     msg = msg:gsub("%S*[/\\]Modules[/\\]", "Modules/")
     msg = msg:gsub("%S*[/\\]Foundry%.lua", "Foundry.lua")
     msg = msg:gsub(":%d+:", ":")

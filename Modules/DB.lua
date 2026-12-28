@@ -8,7 +8,7 @@
 
 local F = _G.Foundry_1_0
 if not F then
-    error("Foundry-1.0: DB.lua requires the Foundry-1.0 bootstrap (Foundry.lua) "
+    error("Foundry: DB.lua requires the Foundry bootstrap (Foundry.lua) "
         .. "to have loaded first; _G.Foundry_1_0 is missing.", 0)
 end
 local BUILD = 6
@@ -32,7 +32,7 @@ if served ~= nil then
         outcome = "layout"
     elseif build ~= nil and (type(build) ~= "number" or build ~= math.floor(build)
         or build < 1 or build == math.huge or BUILD <= build) then
-        outcome = "not used"
+        outcome = "not newer"
     elseif type(api) ~= "number" or api > API_VERSION then
         outcome = "refused: api version"
     elseif type(IsLoggedIn) ~= "function" or IsLoggedIn() then
@@ -215,7 +215,7 @@ local REFERENCE_TAIL = "; see the DB Reference page"
 
 -- Raises in both dev and release builds -- do not swap for RaiseDevError.
 local function refuse(msg)
-    error("Foundry-1.0: " .. tostring(msg), 3)
+    error("Foundry: " .. tostring(msg), 3)
 end
 
 local function onSavedVariablesTooLarge(_, addonName)

@@ -1304,13 +1304,13 @@ test("identity hold: unresolved through PLAYER_LOGIN and PLAYER_ENTERING_WORLD p
     T.Fire(fr, "ADDON_LOADED", "A")
     T.Fire(fr, "PLAYER_LOGIN")
     T.Fire(fr, "PLAYER_ENTERING_WORLD")
-    T.outputContains("Foundry-1.0: Lifecycle: waiting", "one dev notice line appears")
+    T.outputContains("Foundry: Lifecycle: waiting", "one dev notice line appears")
     T.eq(al, 0, "still unresolved -- addon-loaded has not fired")
 
     T.Fire(fr, "PLAYER_ENTERING_WORLD")   -- a second PEW must not print a second line
     local waiting = 0
     for _, line in ipairs(T.output) do
-        if line:find("Foundry-1.0: Lifecycle: waiting", 1, true) then waiting = waiting + 1 end
+        if line:find("Foundry: Lifecycle: waiting", 1, true) then waiting = waiting + 1 end
     end
     T.eq(waiting, 1, "still exactly one dev notice line")
 

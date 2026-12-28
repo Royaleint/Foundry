@@ -118,9 +118,10 @@ local function withAdditions(keys, additions)
     return keyString(set)
 end
 
--- Error text without its location, and without the directory of the file.
+-- Error text without its location, and without the directory of the file, with
+-- the library named the way it is now.
 local function normalise(msg)
-    msg = surfaces.normalise(msg)
+    msg = T.currentWording(surfaces.normalise(msg))
     return (msg:gsub("%S*OldCopies[/\\]v[%d%.]+[/\\]", ""))
 end
 
@@ -663,7 +664,7 @@ end
 test("loading every file a second time against a used library changes no state, makes no frame and prints nothing", function()
     local F = stack({ { kind = "new", addonName = "OnlyHost" } }, "release")
     scenario.run(F)
-    -- The record of copies not used grows by one per copy loaded; the rest of the library state does not.
+    -- The record of copies that did not upgrade grows by one per copy loaded; the rest of the library state does not.
     local view = {}
     local function libraryState()
         for key in pairs(view) do view[key] = nil end
@@ -735,7 +736,7 @@ end
 -- Development builds
 --------------------------------------------------------------------------------
 
-local SUPPRESSED = "Foundry-1.0: an enabled Foundry-1.0 DevBuild was suppressed; "
+local SUPPRESSED = "Foundry-1.0: an enabled Foundry DevBuild was suppressed; "
     .. "the first-loaded release copy (version %s) is serving and this DevBuild loaded nothing"
 
 for _, firstKind in ipairs({ "old4", "old114" }) do
@@ -806,7 +807,7 @@ test("a development build of the current copy serving, with 1.0.4 loaded later, 
     T.eq(#errors, 1, "exactly one file raised")
     T.truthy(errors[1]:find("OldCopies", 1, true) and errors[1]:find("Foundry.lua", 1, true), "raised by the 1.0.4 library file")
     T.eq(messageOf(errors[1]),
-        "Foundry-1.0: a redundant embedded Foundry-1.0 copy was suppressed; the first-loaded copy is serving",
+        "Foundry: a redundant embedded Foundry-1.0 copy was suppressed; the first-loaded copy is serving",
         "the message")
     assertNothingChanged(F, before, frames)
 end)

@@ -287,11 +287,11 @@ local BUILD_CASES = {
     { name = "a build of zero", inject = setBuild(0) },
     { name = "a negative build", inject = setBuild(-3) },
 }
-for _, case in ipairs(BUILD_CASES) do case.outcome = "not used" end
+for _, case in ipairs(BUILD_CASES) do case.outcome = "not newer" end
 
 local OTHER_CASES = {
     { name = "a unit with layout 2", inject = setLayout(2), outcome = "layout" },
-    { name = "a unit with no layout", inject = setLayout(nil), outcome = "layout", coreOutcome = "not used" },
+    { name = "a unit with no layout", inject = setLayout(nil), outcome = "layout", coreOutcome = "not newer" },
     { name = "a player who is already logged in",
         inject = function() T.loggedIn = true end, outcome = "after login", layout1 = true },
     { name = "a player in combat",
@@ -307,6 +307,8 @@ local OTHER_CASES = {
 local function row(case, kind, mode, unit)
     local who = string.format("%s over %s, %s build, %s: ", case.name,
         kind == "layout1" and "the layout-1 copy" or "build 2", mode, unit)
+    -- The serving copy writes the prefix, so the layout-1 copy keeps its old one.
+    local prefix = kind == "layout1" and "Foundry-1.0: " or "Foundry: "
     local F = serve(kind, mode)
     case.inject(F, unitTable(F, unit), unit)
     local copies = F._state.copies
@@ -340,10 +342,10 @@ local function row(case, kind, mode, unit)
                 .. "': " .. tostring(err))
             if unit == "core" then
                 T.eq(#copies, appendedBefore + 1, who .. "the record is written before the error")
-                T.truthy(tostring(err):find("Foundry-1.0: a newer copy from IncomingHost did not upgrade the active copy ("
+                T.truthy(tostring(err):find(prefix .. "a newer copy from IncomingHost did not upgrade the active copy ("
                     .. case.outcome .. ")", 1, true), who .. "the error text: " .. tostring(err))
             else
-                T.truthy(tostring(err):find("Foundry-1.0: " .. unit .. ": a newer copy from IncomingHost did not upgrade the active copy ("
+                T.truthy(tostring(err):find(prefix .. unit .. ": a newer copy from IncomingHost did not upgrade the active copy ("
                     .. case.outcome .. ")", 1, true), who .. "the error text: " .. tostring(err))
             end
         end
@@ -398,7 +400,7 @@ test("a newer module file facing a module the library lists but no longer holds 
     end
     for _, kind in ipairs({ "current", "layout1" }) do
         runCase({
-            name = "a module listed with no field", outcome = "not used", units = modules,
+            name = "a module listed with no field", outcome = "not newer", units = modules,
             inject = function(F, _, unit) rawset(F, unit, nil) end,
         }, kind)
     end
@@ -619,8 +621,8 @@ test("the core records one entry per loading copy with its build, and a upgraded
     local F = T.loadBuild({ build = SERVING_BUILD, addonName = "HostA", version = "1.0.1" })
     local steps = {
         { build = 3, name = "HostB", version = "1.0.2", outcome = "upgraded to" },
-        { build = 3, name = "HostC", version = "1.0.3", outcome = "not used" },
-        { build = 2, name = "HostD", version = "1.0.4", outcome = "not used" },
+        { build = 3, name = "HostC", version = "1.0.3", outcome = "not newer" },
+        { build = 2, name = "HostD", version = "1.0.4", outcome = "not newer" },
         { build = 4, name = "HostE", version = "1.0.5", outcome = "upgraded to" },
     }
     for _, step in ipairs(steps) do
@@ -667,14 +669,14 @@ test("the two suppression messages fire for a 1.0.114 core and for an equal buil
     T.installMocks("1.0.0")
     T.loadOldCopy("v1.0.114", "ServingHost", "1.0.114")
     loadCore({ version = DEV })
-    T.outputContains("Foundry-1.0: an enabled Foundry-1.0 DevBuild was suppressed; the first-loaded release copy (version 1.0.114) is serving and this DevBuild loaded nothing",
+    T.outputContains("Foundry-1.0: an enabled Foundry DevBuild was suppressed; the first-loaded release copy (version 1.0.114) is serving and this DevBuild loaded nothing",
         "the DevBuild message")
     -- a 1.0.114 development core, then a copy with another API version
     T.installMocks(DEV)
     T.loadOldCopy("v1.0.114", "ServingHost")
     local ok, err = pcall(loadCore, { replace = apiVersion(8) })
     T.falsy(ok, "a development 1.0.114 core raises")
-    T.truthy(tostring(err):find("Foundry-1.0: a redundant embedded Foundry-1.0 copy was suppressed; the first-loaded copy (API_VERSION 7) is serving and this copy (API_VERSION 8) loaded nothing", 1, true),
+    T.truthy(tostring(err):find("Foundry-1.0: a redundant embedded Foundry copy was suppressed; the first-loaded copy (API_VERSION 7) is serving and this copy (API_VERSION 8) loaded nothing", 1, true),
         "the redundant copy message: " .. tostring(err))
     -- an equal build
     T.installMocks(DEV)
@@ -686,7 +688,7 @@ test("the two suppression messages fire for a 1.0.114 core and for an equal buil
     T.installMocks("1.0.0")
     T.loadBuild({ build = INCOMING_BUILD, addonName = "ServingHost", version = "1.0.1", files = { "Foundry.lua" } })
     loadCore({ version = DEV })
-    T.outputContains("an enabled Foundry-1.0 DevBuild was suppressed", "equal build, release serving")
+    T.outputContains("an enabled Foundry DevBuild was suppressed", "equal build, release serving")
     -- a takeover is silent, development over development and development over release
     T.installMocks(DEV)
     T.loadBuild({ build = SERVING_BUILD, addonName = "ServingHost", files = { "Foundry.lua" } })
@@ -1525,7 +1527,10 @@ test("the older and newer copies give the same saved file after applying and str
             local got = sessionOver(file, globalName, how)
             local who = file .. ", " .. how .. ": "
             T.eq(got.ok, older.ok, who .. "the db is made exactly when the older copy makes it")
-            T.eq(got.err, older.err, who .. "the same refusal")
+            -- "taken over" is refused by the older copy, before the upgrade.
+            local refusal = older.err
+            if refusal and how == "newer" then refusal = T.currentWording(refusal) end
+            T.eq(got.err, refusal, who .. "the same refusal")
             T.eq(firstDifference(older.saved, got.saved), nil, who .. "the same saved file")
             T.eq(got.output, older.output, who .. "the same output")
         end

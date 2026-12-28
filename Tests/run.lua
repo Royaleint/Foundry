@@ -567,6 +567,17 @@ T.FOUNDRY_FILES = {
     "Modules/Window.lua",
 }
 
+-- Text from an older release, with the library named the way current messages
+-- name it: releases up to 1.0.119 wrote "Foundry-1.0" where the library now
+-- writes "Foundry". Only the three places that changed are touched.
+function T.currentWording(msg)
+    msg = tostring(msg)
+    msg = msg:gsub("Foundry%-1%.0: ", "Foundry: ")
+    msg = msg:gsub("an enabled Foundry%-1%.0 DevBuild", "an enabled Foundry DevBuild")
+    msg = msg:gsub("a redundant embedded Foundry%-1%.0 copy", "a redundant embedded Foundry copy")
+    return msg
+end
+
 -- The one line every library file carries to state its build number. The
 -- build spec reads it with this pattern.
 T.BUILD_LINE = "^local BUILD = (%d+)$"

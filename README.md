@@ -23,7 +23,7 @@ Ace3 is great, widely used, and still actively maintained. But it was designed a
 
 ## Modules
 
-Foundry-1.0 delivers a focused set of modules covering what most addons reach for:
+Foundry delivers a focused set of modules covering what most addons reach for:
 
 | Module | What it does | Blizzard surface | Ace3 equivalent | Status |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ In your Lua:
 ```lua
 local F = _G.Foundry_1_0
 if not F then
-    error("MyAddon failed to load Foundry-1.0.")
+    error("MyAddon failed to load Foundry.")
 end
 
 local commands = F.Commands:New({
@@ -116,7 +116,7 @@ after login never triggers an upgrade. Copies that are the same build never
 upgrade each other, so the first upgrade happens with the release after
 1.0.115.
 
-When an upgrade does not happen, the first copy keeps serving and the later copy
+When an upgrade does not happen, the active copy keeps serving and the later copy
 loads nothing, and a release copy does so silently. The per-module fill-in still
 applies: for each module the active copy does not have, the later copy supplies
 its own, so a newer copy fills in modules an older, trimmed copy lacks. DB joins
@@ -138,8 +138,8 @@ copy, any module that comes from a different copy, and each other copy with its
 outcome:
 
 - `upgraded to`: this copy replaced the active copy's core.
-- `not used`: the active copy was left alone, either because it is 1.0.114 or
-  earlier or because this copy was not a newer build.
+- `not newer`: this copy was not a newer build than the active copy. Copies from
+  1.0.119 and earlier print `not used` for this.
 - `refused: api version`: this copy's API version is lower than the active
   copy's.
 - `after login`: this copy loaded after the player had logged in.

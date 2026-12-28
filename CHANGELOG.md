@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Foundry-1.0 are recorded here.
+All notable changes to Foundry are recorded here.
 
 ## [1.0.119] - 2026-12-17
 
