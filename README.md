@@ -139,7 +139,7 @@ outcome:
 
 - `upgraded to`: this copy replaced the active copy's core.
 - `not newer`: this copy was not a newer build than the active copy. Copies from
-  1.0.119 and earlier print `not used` for this.
+  1.0.115 through 1.0.119 print `not used` for this.
 - `refused: api version`: this copy's API version is lower than the active
   copy's.
 - `after login`: this copy loaded after the player had logged in.

@@ -2,6 +2,12 @@
 
 All notable changes to Foundry are recorded here.
 
+## [1.0.120] - 2026-12-28
+
+### Changed
+- Error and chat messages that began with `Foundry-1.0:` now begin with `Foundry:`. An older copy of Foundry can still be the active one, so if your addon or its tests match the prefix, match both. The addon folder and dependency name are still `Foundry-1.0`, so your TOC does not change.
+- `/foundry copies` now shows `not newer` instead of `not used` for a copy that is not a newer build than the active one. Copies from 1.0.115 through 1.0.119 still show `not used`.
+
 ## [1.0.119] - 2026-12-17
 
 ### Fixed
